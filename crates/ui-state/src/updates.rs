@@ -1,11 +1,11 @@
 use std::time::{Duration, Instant};
 
-use mio_update::feed::{Release, first_summary_lines, is_newer};
+use mio_update::feed::{Channel, Release, is_newer, release_summary};
 use serde_json::json;
 
 pub const STAGE_SETTING: &str = "update_stage";
 pub const PREVIOUS_SETTING: &str = "update_previous";
-pub const NOTE_LINES: usize = 3;
+pub use mio_update::feed::NOTE_LINES;
 pub const CHECK_LIMIT: Duration = Duration::from_secs(45);
 pub const NO_ANSWER: &str = "The update server did not answer";
 
@@ -168,6 +168,28 @@ impl Updater {
         self.release = None;
         self.check = None;
         self.phase = Phase::Unchecked;
+        self.reconcile();
+    }
+
+    pub fn switch_channel(&mut self, channel: Channel) {
+        self.check = None;
+        if self
+            .stage
+            .as_ref()
+            .is_some_and(|s| !channel.takes(&s.release.version))
+        {
+            self.stage = None;
+        }
+        match &self.stage {
+            Some(stage) => {
+                self.release = Some(stage.release.clone());
+                self.phase = stage.phase();
+            }
+            None => {
+                self.release = None;
+                self.phase = Phase::Unchecked;
+            }
+        }
         self.reconcile();
     }
 
@@ -382,6 +404,8 @@ pub struct Card {
     pub bar: Bar,
     pub fraction: f32,
     pub status: String,
+    pub headline: String,
+    pub intro: String,
     pub bullets: Vec<String>,
     pub bullet_markdown: Vec<String>,
     pub main: &'static str,
@@ -445,12 +469,15 @@ pub fn card(input: &CardInput) -> Card {
         };
     }
     let new = |release: &Release| {
-        let lines = first_summary_lines(&release.notes, NOTE_LINES);
+        let summary = release_summary(&release.notes, NOTE_LINES);
+        let lines = summary.bullets;
         Card {
             look: CardLook::New,
             icon: "download",
             title: format!("Mio {}", release.version),
             sub: crate::fmt::dots([size_text(release.size), released_text(&release.published)]),
+            headline: summary.headline,
+            intro: summary.intro,
             bullets: lines.iter().map(|l| l.plain.clone()).collect(),
             bullet_markdown: lines.into_iter().map(|l| l.inline_markdown).collect(),
             notes: !release.notes.trim().is_empty(),
@@ -620,10 +647,23 @@ mod tests {
     }
 
     #[test]
+    fn headline_keeps_the_version_and_three_bullets() {
+        let mut r = release();
+        r.notes
+            .insert_str(0, "# Movie night\nGrab some popcorn.\n\n");
+        let ready = card(&input(&Phase::Ready, Some(&r)));
+        assert_eq!(ready.title, "Mio 0.5.0");
+        assert_eq!(ready.headline, "Movie night");
+        assert_eq!(ready.intro, "Grab some popcorn.");
+        assert_eq!(ready.bullets, ["Speed menu", "SFTP shares", "Gamepad"]);
+    }
+
+    #[test]
     fn the_card_follows_the_download() {
         let r = release();
         let found = card(&input(&Phase::Found, Some(&r)));
         assert_eq!(found.title, "Mio 0.5.0");
+        assert!(found.headline.is_empty());
         assert_eq!(found.sub, "412 MB, released 12 Nov 2026");
         assert_eq!(found.bullets, ["Speed menu", "SFTP shares", "Gamepad"]);
         assert_eq!(found.main, "", "it downloads on its own");
@@ -836,5 +876,38 @@ mod tests {
         };
         assert_eq!(Stage::from_setting(&stage.to_setting()), Some(stage));
         assert_eq!(Stage::from_setting("{}"), None);
+    }
+
+    #[test]
+    fn switching_channel_keeps_only_a_download_the_new_channel_takes() {
+        let mut up = Updater::restore("0.4.2".into(), Some(stage_of("0.5.0-beta.1", true)));
+        let stale = up.begin_check(Instant::now()).unwrap();
+        up.switch_channel(Channel::Beta);
+        assert_eq!(up.phase, Phase::Ready, "the beta stays ready on Beta");
+        assert!(!up.awaits(stale), "the old channel's answer is ignored");
+        up.switch_channel(Channel::Stable);
+        assert_eq!((up.stage.as_ref(), up.release.as_ref()), (None, None));
+        assert_eq!(up.phase, Phase::Unchecked);
+
+        let mut up = Updater::restore("0.4.2".into(), Some(stage_of("0.5.0", false)));
+        up.switch_channel(Channel::Candidate);
+        assert_eq!(
+            up.phase,
+            Phase::Paused,
+            "a stable download resumes on any channel"
+        );
+        up.set_boot(Boot::Settled, false);
+        up.begin_check(Instant::now());
+        assert!(up.checked(Ok(release_of("0.5.0")), true));
+    }
+
+    #[test]
+    fn a_newer_installed_beta_shows_only_its_version() {
+        let stable = release_of("0.4.2");
+        let view = card(&CardInput {
+            running: "0.5.0-beta.2",
+            ..input(&Phase::UpToDate, Some(&stable))
+        });
+        assert_eq!(view.sub, "0.5.0-beta.2");
     }
 }
