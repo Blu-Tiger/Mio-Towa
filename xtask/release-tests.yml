@@ -12,4 +12,13 @@ jobs:
           test "$(git rev-parse HEAD)" = "$MIO_TEST_HEAD"
           cargo test --workspace --exclude mio-preview --lib --bins --tests --locked
           test "$(git rev-parse HEAD)" = "$MIO_TEST_HEAD"
+
+      - name: Test OS image in QEMU
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$MIO_ROOT"
+          test "$(git rev-parse HEAD)" = "$MIO_TEST_HEAD"
+          cargo x image-test
+          test "$(git rev-parse HEAD)" = "$MIO_TEST_HEAD"
           printf '%s' "$MIO_TEST_HEAD" > "$MIO_RECEIPT"

@@ -242,9 +242,9 @@ def run_single(image, bundle, cpus):
         "sfdisk -q --delete $d $n && partx -d --nr $n $d; udevadm settle",
         LABELS,
         f"(mio update http://10.0.2.2:{port}/ --no-reboot > /run/u.log 2>&1 &); sleep 1; "
-        f"i=0; until {IN_PLACE} >/dev/null || ! pgrep -f 'mio update' >/dev/null || [ $i -ge 5000 ]; do sleep 0.05; i=$((i+1)); done; "
+        f"i=0; until {IN_PLACE} || ! pgrep -f 'mio update' >/dev/null || [ $i -ge 5000 ]; do sleep 0.05; i=$((i+1)); done; "
         f"n=$(wc -l < /run/u.log); i=0; until [ $(grep -c 'UPDATE Root' /run/u.log) -gt $(head -n $n /run/u.log | grep -c 'UPDATE Root') ] || ! pgrep -f 'mio update' >/dev/null || [ $i -ge 5000 ]; do sleep 0.05; i=$((i+1)); done; "
-        f"{IN_PLACE}; tail -n 2 /run/u.log; echo o > /proc/sysrq-trigger",
+        f"tail -n 2 /run/u.log; echo o > /proc/sysrq-trigger",
     ], copy=True)
     server.shutdown()
     labels = labels_from(first)

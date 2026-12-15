@@ -702,7 +702,7 @@ mod tests {
             if i == 2 {
                 assert!(
                     screen.contains("Type v")
-                        && screen.contains("act workspace tests")
+                        && screen.contains("act workspace & image tests")
                         && screen.contains("Repository")
                         && screen.contains("Update channels")
                         && screen.contains("Update card"),

@@ -59,8 +59,8 @@ impl Options {
             (true, _, _) => "Preview only",
             (_, true, true) => "Skipped",
             (_, false, true) => "Formatting, Clippy and Rust tests",
-            (_, true, false) => "act workspace tests",
-            (_, false, false) => "Formatting, Clippy and act workspace tests",
+            (_, true, false) => "act workspace & image tests",
+            (_, false, false) => "Formatting, Clippy and act workspace & image tests",
         }
     }
 }
@@ -562,7 +562,7 @@ mod tests {
         assert!(!options(&args[..2]).unwrap().test);
         let opts = options(&args).unwrap();
         assert!(opts.test && opts.dry);
-        assert_eq!(opts.checks_label(), "act workspace tests");
+        assert_eq!(opts.checks_label(), "act workspace & image tests");
     }
 
     #[test]

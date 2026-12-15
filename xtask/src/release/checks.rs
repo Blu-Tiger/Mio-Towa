@@ -96,7 +96,7 @@ pub(super) fn run(
         }
     }
     if require_act {
-        jobs.push(("act · workspace tests", act(head, &receipt)));
+        jobs.push(("act · workspace & image tests", act(head, &receipt)));
     }
     if jobs.is_empty() {
         return Ok(());
