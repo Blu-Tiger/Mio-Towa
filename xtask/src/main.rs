@@ -183,20 +183,56 @@ fn image(args: &[String]) -> Result<(), String> {
     publish_image()
 }
 
+fn release_env_prefix() -> String {
+    RELEASE_PROFILE_ENV
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(crate) const RELEASE_PROFILE_ENV: &[(&str, &str)] = &[
+    ("CARGO_INCREMENTAL", "0"),
+    ("CARGO_PROFILE_RELEASE_STRIP", "symbols"),
+    ("CARGO_PROFILE_RELEASE_PACKAGE_MIO_UI_VIEW_OPT_LEVEL", "s"),
+    (
+        "CARGO_PROFILE_RELEASE_PACKAGE_MIO_UI_VIEW_CODEGEN_UNITS",
+        "1",
+    ),
+];
+
 fn image_test(_: &[String]) -> Result<(), String> {
     setup::ensure_build_host()?;
     host_app()?;
+    let env_prefix = release_env_prefix();
     linux_root(&format!(
-        "{} VERSION={VERSION} bash image/build.sh --fast --with-test-image",
+        "{env_prefix} {} VERSION={VERSION} bash image/build.sh --fast --with-test-image",
         app_env()
+    ))?;
+    linux_root(&format!(
+        "test -f {BUILD_DIR}/mio-{VERSION}.img && \
+         for f in manifest.json vmlinuz initrd.img root.img root.chunks; do \
+           test -f {BUILD_DIR}/update/$f || {{ echo \"missing release artifact: update/$f\" >&2; exit 1; }}; \
+         done"
     ))?;
     load_kvm()?;
     linux_root(&format!(
         "python3 image/test-data.py {BUILD_DIR}/mio-{VERSION}-test.img > /tmp/mio-test-data.log 2>&1 & data_pid=$!; \
          rc=0; python3 image/test-boot.py {BUILD_DIR}/mio-{VERSION}-test.img --suite || rc=$?; \
          wait $data_pid || rc=$?; cat /tmp/mio-test-data.log; \
-         python3 image/test-update.py {BUILD_DIR}/mio-{VERSION}-test.img || rc=$?; \
+         python3 image/test-update.py {BUILD_DIR}/mio-{VERSION}-test.img --jobs 2 || rc=$?; \
          python3 image/test-dev.py {BUILD_DIR}/mio-{VERSION}-test.img || rc=$?; exit $rc"
+    ))
+}
+
+pub(crate) fn linux_release_tests() -> Result<(), String> {
+    setup::ensure_build_host()?;
+    let env_prefix = release_env_prefix();
+    linux_root(&format!(
+        "PATH=\"$HOME/.cargo/bin:$PATH\" \
+         CARGO_TARGET_DIR=\"${{MIO_TARGET_DIR:-/var/tmp/mio-build/target}}\" \
+         {env_prefix} \
+         cargo test --workspace --exclude mio-preview --lib --bins --tests --release --locked"
     ))
 }
 

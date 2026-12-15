@@ -5,20 +5,24 @@ use std::process::Command;
 
 use crate::{root, run, setup};
 
-const USAGE: &str = "usage: cargo x flasher [--distro NAME] [--no-linux]\n  \
+const USAGE: &str = "usage: cargo x flasher [--distro NAME] [--no-linux] [--check]\n  \
     --distro NAME   on Windows, the WSL distro that builds the Linux binary (default: Ubuntu-22.04, else the build distro)\n  \
-    --no-linux      on Windows, build only the .exe";
+    --no-linux      on Windows, build only the .exe\n  \
+    --check         run fmt, clippy (-D warnings), tests, size budget, and Linux link/glibc checks";
 const GLIBC_DISTRO: &str = "Ubuntu-22.04";
+const MAX_BYTES: u64 = 14_680_064;
 
 struct Options {
     distro: Option<String>,
     linux: bool,
+    check: bool,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut opts = Options {
         distro: None,
         linux: true,
+        check: false,
     };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -27,27 +31,94 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 opts.distro = Some(args.next().ok_or("--distro needs a value")?.clone());
             }
             "--no-linux" => opts.linux = false,
+            "--check" => opts.check = true,
             other => return Err(format!("unknown argument '{other}'\n{USAGE}")),
         }
     }
     Ok(opts)
 }
 
+fn cargo_flasher(args: &[&str]) -> Command {
+    let mut cmd = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    cmd.current_dir(flasher_dir()).args(args);
+    cmd
+}
+
+fn size_ok(path: &Path) -> Result<(), String> {
+    let bytes = fs::metadata(path)
+        .map_err(|e| format!("cannot stat {}: {e}", path.display()))?
+        .len();
+    println!("{}: {bytes} bytes (budget {MAX_BYTES})", path.display());
+    if bytes > MAX_BYTES {
+        return Err(format!(
+            "{} is {bytes} bytes, over the {MAX_BYTES} byte budget",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn check_linux_binary_script(binary: &str, check_glibc: bool) -> String {
+    let glibc = if check_glibc {
+        format!(
+            "glibc=$(objdump -T \"{binary}\" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -1); \
+             echo \"highest glibc symbol: $glibc\"; \
+             if [ \"$(printf '%s\\n2.35\\n' \"$glibc\" | sort -V | tail -1)\" != \"2.35\" ]; then \
+               echo \"the binary needs glibc $glibc, newer than 2.35\" >&2; exit 1; \
+             fi; "
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "{glibc}\
+         if ldd \"{binary}\" | grep -Ev 'linux-vdso|ld-linux|libc\\.so|libm\\.so|libgcc_s\\.so'; then \
+           echo 'the binary links a library beyond libc, libm and libgcc_s' >&2; exit 1; \
+         fi"
+    )
+}
+
 pub fn run_task(args: &[String]) -> Result<(), String> {
     let opts = parse(args)?;
+    if opts.check {
+        run(&mut cargo_flasher(&["fmt", "--check"]))?;
+        run(&mut cargo_flasher(&[
+            "clippy",
+            "--locked",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ]))?;
+        run(&mut cargo_flasher(&["test", "--locked"]))?;
+    }
     let dist = root().join("dist");
     fs::create_dir_all(&dist).map_err(|e| format!("cannot create {}: {e}", dist.display()))?;
     let mut built = Vec::new();
     if cfg!(windows) {
-        built.push(native(&dist, None, "mio-flasher-windows-x86_64.exe")?);
+        let exe = native(&dist, None, "mio-flasher-windows-x86_64.exe")?;
+        if opts.check {
+            size_ok(&exe)?;
+        }
+        built.push(exe);
         if opts.linux {
-            built.push(wsl_linux(&dist, opts.distro)?);
+            let linux_bin = wsl_linux(&dist, opts.distro, opts.check)?;
+            if opts.check {
+                size_ok(&linux_bin)?;
+            }
+            built.push(linux_bin);
         }
     } else if cfg!(target_os = "macos") {
-        built.push(mac_universal(&dist)?);
+        built.push(mac_universal(&dist, opts.check)?);
     } else {
         let name = format!("mio-flasher-linux-{}", env::consts::ARCH);
-        built.push(native(&dist, None, &name)?);
+        let bin = native(&dist, None, &name)?;
+        if opts.check {
+            size_ok(&bin)?;
+            let script = check_linux_binary_script(&bin.display().to_string(), false);
+            run(Command::new("bash").args(["-c", &format!("set -e; {script}")]))?;
+        }
+        built.push(bin);
     }
     println!("\nDone:");
     for path in built {
@@ -97,13 +168,18 @@ fn native(dist: &Path, target: Option<&str>, name: &str) -> Result<PathBuf, Stri
     Ok(out)
 }
 
-fn mac_universal(dist: &Path) -> Result<PathBuf, String> {
+fn mac_universal(dist: &Path, check: bool) -> Result<PathBuf, String> {
     const TARGETS: [&str; 2] = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
     run(Command::new("rustup").args(["target", "add"]).args(TARGETS))?;
     let slices = TARGETS
         .iter()
         .map(|t| build(Some(t)))
         .collect::<Result<Vec<_>, _>>()?;
+    if check {
+        for slice in &slices {
+            size_ok(slice)?;
+        }
+    }
     let out = dist.join("mio-flasher-macos-universal");
     run(Command::new("lipo")
         .arg("-create")
@@ -144,7 +220,7 @@ fn wsl_path(distro: &str, path: &Path) -> Result<String, String> {
     Ok(path)
 }
 
-fn wsl_linux(dist: &Path, wanted: Option<String>) -> Result<PathBuf, String> {
+fn wsl_linux(dist: &Path, wanted: Option<String>, check: bool) -> Result<PathBuf, String> {
     let distro = match wanted {
         Some(name) => name,
         None if wsl_distros().iter().any(|d| d == GLIBC_DISTRO) => GLIBC_DISTRO.to_string(),
@@ -159,11 +235,22 @@ fn wsl_linux(dist: &Path, wanted: Option<String>) -> Result<PathBuf, String> {
     let flasher = wsl_path(&distro, &flasher_dir())?;
     let dist_wsl = wsl_path(&distro, dist)?;
     let name = "mio-flasher-linux-x86_64";
+    let extra_check = if check {
+        format!(
+            "; {}",
+            check_linux_binary_script(
+                "$CARGO_TARGET_DIR/release/mio-flasher",
+                distro == GLIBC_DISTRO
+            )
+        )
+    } else {
+        String::new()
+    };
     let script = format!(
         "set -e; [ -f \"$HOME/.cargo/env\" ] && . \"$HOME/.cargo/env\"; \
          command -v cargo > /dev/null || {{ echo 'Rust is not installed in this distro: curl https://sh.rustup.rs -sSf | sh' >&2; exit 1; }}; \
          export CARGO_TARGET_DIR=\"$HOME/.cache/mio-flasher-target\" CARGO_INCREMENTAL=0; \
-         cd '{flasher}'; cargo build --release --locked; \
+         cd '{flasher}'; cargo build --release --locked{extra_check}; \
          cp \"$CARGO_TARGET_DIR/release/mio-flasher\" '{dist_wsl}/{name}'"
     );
     run(Command::new("wsl").args(["-d", &distro, "--exec", "bash", "-c", &script]))?;
@@ -180,9 +267,10 @@ mod tests {
 
     #[test]
     fn options_parse() {
-        let o = parse(&args(&["--distro", "Ubuntu", "--no-linux"])).unwrap();
+        let o = parse(&args(&["--distro", "Ubuntu", "--no-linux", "--check"])).unwrap();
         assert_eq!(o.distro.as_deref(), Some("Ubuntu"));
         assert!(!o.linux);
+        assert!(o.check);
         assert!(parse(&args(&["--distro"])).is_err());
         assert!(parse(&args(&["--bogus"])).is_err());
     }

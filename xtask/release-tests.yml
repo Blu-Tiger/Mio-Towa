@@ -3,22 +3,56 @@ on: workflow_dispatch
 jobs:
   release-tests:
     runs-on: mio-local
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      CARGO_PROFILE_RELEASE_PACKAGE_MIO_UI_VIEW_OPT_LEVEL: s
+      CARGO_PROFILE_RELEASE_PACKAGE_MIO_UI_VIEW_CODEGEN_UNITS: "1"
     steps:
-      - name: Test release workspace
+      - name: Verify release signing public key
         shell: bash
         run: |
           set -euo pipefail
           cd "$MIO_ROOT"
           test "$(git rev-parse HEAD)" = "$MIO_TEST_HEAD"
-          cargo test --workspace --exclude mio-preview --lib --bins --tests --locked
+          key=$(tr -d ' \r\n' < crates/update/keys/ci-release.hex)
+          printf '%s' "$key" | grep -Eq '^[0-9a-fA-F]{64}$'
+
+      - name: Check and build Flasher
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$MIO_ROOT"
+          test "$(git rev-parse HEAD)" = "$MIO_TEST_HEAD"
+          cargo x flasher --check
           test "$(git rev-parse HEAD)" = "$MIO_TEST_HEAD"
 
-      - name: Test OS image in QEMU
+      - name: Test OS image in QEMU and verify release artifacts
         shell: bash
         run: |
           set -euo pipefail
           cd "$MIO_ROOT"
           test "$(git rev-parse HEAD)" = "$MIO_TEST_HEAD"
           cargo x image-test
+          test "$(git rev-parse HEAD)" = "$MIO_TEST_HEAD"
+
+      - name: Test Linux workspace in release mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$MIO_ROOT"
+          test "$(git rev-parse HEAD)" = "$MIO_TEST_HEAD"
+          cargo x release linux-tests
+          test "$(git rev-parse HEAD)" = "$MIO_TEST_HEAD"
+
+      - name: Test host workspace in release mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$MIO_ROOT"
+          test "$(git rev-parse HEAD)" = "$MIO_TEST_HEAD"
+          if [ "$(uname -s)" != "Linux" ]; then
+            cargo test --workspace --exclude mio-preview --lib --bins --tests --release --locked
+          fi
           test "$(git rev-parse HEAD)" = "$MIO_TEST_HEAD"
           printf '%s' "$MIO_TEST_HEAD" > "$MIO_RECEIPT"

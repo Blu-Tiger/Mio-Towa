@@ -360,6 +360,7 @@ fn version(tag: &str) -> Result<Version, String> {
 fn subcommand(args: &[String]) -> Result<(), String> {
     match args {
         [cmd] if cmd == "act" => checks::run(&git(&["rev-parse", "HEAD"])?, false, true, false),
+        [cmd] if cmd == "linux-tests" => crate::linux_release_tests(),
         [cmd] if cmd == "history" => {
             let pages = github::history(&github::origin()?)?;
             println!("{}", pages.join("\n\n─────────────────\n\n"));
@@ -410,7 +411,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     if matches!(
         args.first().map(String::as_str),
-        Some("act" | "history" | "verify" | "retry" | "candidate")
+        Some("act" | "linux-tests" | "history" | "verify" | "retry" | "candidate")
     ) {
         return subcommand(args);
     }

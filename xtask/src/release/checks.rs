@@ -64,7 +64,13 @@ pub(super) fn run(
     let receipt = temp.path().join("passed");
     let mut jobs = vec![];
     if native {
+        let cargo_flasher = |args: &[&str]| {
+            let mut c = crate::cargo(args);
+            c.current_dir(crate::root().join("flasher"));
+            c
+        };
         jobs.push(("Formatting", crate::cargo(&["fmt", "--all", "--check"])));
+        jobs.push(("Flasher formatting", cargo_flasher(&["fmt", "--check"])));
         jobs.push((
             "Clippy",
             crate::cargo(&[
@@ -77,26 +83,43 @@ pub(super) fn run(
                 "--bins",
                 "--tests",
                 "--no-deps",
+                "--",
+                "-D",
+                "warnings",
+            ]),
+        ));
+        jobs.push((
+            "Flasher clippy",
+            cargo_flasher(&[
+                "clippy",
+                "--locked",
+                "--all-targets",
+                "--",
+                "-D",
+                "warnings",
             ]),
         ));
         if !require_act {
-            jobs.push((
-                "Rust tests",
-                crate::cargo(&[
-                    "test",
-                    "--workspace",
-                    "--exclude",
-                    "mio-preview",
-                    "--locked",
-                    "--lib",
-                    "--bins",
-                    "--tests",
-                ]),
-            ));
+            let mut tests = crate::cargo(&[
+                "test",
+                "--workspace",
+                "--exclude",
+                "mio-preview",
+                "--locked",
+                "--lib",
+                "--bins",
+                "--tests",
+                "--release",
+            ]);
+            for (k, v) in crate::RELEASE_PROFILE_ENV {
+                tests.env(k, v);
+            }
+            jobs.push(("Rust tests (release)", tests));
+            jobs.push(("Flasher tests", cargo_flasher(&["test", "--locked"])));
         }
     }
     if require_act {
-        jobs.push(("act · workspace & image tests", act(head, &receipt)));
+        jobs.push(("act · full release checks", act(head, &receipt)));
     }
     if jobs.is_empty() {
         return Ok(());

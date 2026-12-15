@@ -84,8 +84,7 @@ fn the_sync_api_opens_streams_pauses_and_reports_stats() {
         std::thread::spawn(move || read_range(&url, 0, BUDGET + 8 * MIB))
     };
     let (mut best_down, mut peak_ram, mut saw_map) = (0, 0, false);
-    let end = Instant::now() + Duration::from_secs(120);
-    while !reader.is_finished() && Instant::now() < end {
+    let mut sample = || {
         engine.set_playback_time(10.0, 100.0);
         let s = engine.stats_buckets(60);
         best_down = best_down.max(s.down_bps);
@@ -94,9 +93,20 @@ fn the_sync_api_opens_streams_pauses_and_reports_stats() {
         if s.pieces.len() == 60 {
             saw_map |= s.pieces.contains(&MAP_PLAYHEAD) && s.pieces.contains(&MAP_AHEAD);
         }
-        std::thread::sleep(Duration::from_millis(100));
+        best_down > 0 && saw_map
+    };
+    let end = Instant::now() + Duration::from_secs(120);
+    while !reader.is_finished() && Instant::now() < end {
+        sample();
+        std::thread::sleep(Duration::from_millis(20));
     }
     reader.join().unwrap();
+    // In release builds the loopback transfer can finish before librqbit's
+    // 100ms speed-estimator tick or the polling loop observes a sample.
+    let settle_end = Instant::now() + Duration::from_secs(2);
+    while !sample() && Instant::now() < settle_end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(best_down > 0, "the download speed never showed");
     assert!(
         saw_map,

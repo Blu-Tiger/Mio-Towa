@@ -265,17 +265,26 @@ fn the_prebuffer_stays_in_its_share_and_the_total_in_the_budget() {
         })
     };
     let (mut peak_total, mut peak_next, mut filled) = (0, 0, false);
-    let end = Instant::now() + Duration::from_secs(120);
-    while !reader.is_finished() && Instant::now() < end {
+    let mut sample = || {
         engine.set_playback_time(10.0, 100.0);
         peak_total = peak_total.max(engine.ram_total());
         if let Some(s) = engine.prebuffer_stats() {
             peak_next = peak_next.max(s.ram);
             filled |= s.held >= SHARE - 2 * PIECE;
         }
+        filled
+    };
+    let end = Instant::now() + Duration::from_secs(120);
+    while !reader.is_finished() && Instant::now() < end {
+        sample();
         std::thread::sleep(Duration::from_millis(50));
     }
     reader.join().unwrap();
+    // Keep polling after a fast reader finishes so the pre-buffer still has
+    // time to fill while peak RAM stays bounded.
+    while !sample() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert!(filled, "the pre-buffer never filled");
     assert!(
         peak_next <= SHARE,
