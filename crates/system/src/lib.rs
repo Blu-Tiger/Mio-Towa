@@ -21,6 +21,7 @@ pub mod pppoe;
 pub mod privileged;
 pub mod stick;
 pub mod timezone;
+mod touchpad;
 pub mod wifi;
 
 pub use backlight::Backlight;
@@ -32,6 +33,7 @@ pub use keyboard::{LAYOUTS, Layout, current_layout, request_layout};
 pub use net::RouteWatcher;
 pub use net::{ppp_up, routed, wired_iface, wired_present, wired_up};
 pub use power::{Inhibit, Inhibitor, Power, SleepLock, inhibit, power, watch_sleep};
+pub use touchpad::set_natural_scroll;
 
 pub use mio_store::devmode::Mode as DeveloperMode;
 
