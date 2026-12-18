@@ -392,7 +392,8 @@ fn create_tag(tag: &str, head: &str, body: &str) -> Result<(), String> {
         .stdin(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start git tag: {e}"))?;
-    let written = writeln!(child.stdin.take().unwrap(), "Mio {tag}\n\n{}", body.trim());
+    let clean = body.replace("\r\n", "\n").replace('\r', "\n");
+    let written = writeln!(child.stdin.take().unwrap(), "Mio {tag}\n\n{}", clean.trim());
     let status = child.wait().map_err(|e| e.to_string())?;
     written.map_err(|e| format!("cannot write release notes: {e}"))?;
     if !status.success() {

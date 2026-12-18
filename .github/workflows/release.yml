@@ -51,6 +51,7 @@ jobs:
 
       - id: version
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           version="${GITHUB_REF_NAME#v}"
           if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
             echo "::error::the tag $GITHUB_REF_NAME is not v<major>.<minor>.<patch>[-<pre>]"
@@ -58,11 +59,22 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           tag="refs/tags/$GITHUB_REF_NAME"
-          if [ "$(git for-each-ref --format='%(objecttype) %(contents:subject)' "$tag")" = "tag Mio $GITHUB_REF_NAME" ]; then
-            test "$(git rev-parse "$tag^{commit}")" = "$(git rev-parse HEAD)"
-            git for-each-ref --format='%(contents:body)' "$tag" > release-notes.md
-            if grep -q '[^[:space:]]' release-notes.md; then
-              echo "notes=release-notes.md" >> "$GITHUB_OUTPUT"
+          tag_type=$(git for-each-ref --format='%(objecttype)' "$tag")
+          if [ "$tag_type" = "tag" ]; then
+            tag_msg=$(git for-each-ref --format='%(contents)' "$tag" | tr -d '\r')
+            tag_subject=$(printf '%s\n' "$tag_msg" | head -n 1)
+            if [ "$tag_subject" = "Mio $GITHUB_REF_NAME" ]; then
+              test "$(git rev-parse "$tag^{commit}")" = "$(git rev-parse HEAD)"
+              printf '%s\n' "$tag_msg" | awk '
+                NR == 1 { next }
+                !started && /^[[:space:]]*$/ { next }
+                /^-----BEGIN PGP SIGNATURE-----$/ { exit }
+                { started = 1; print }
+              ' > release-notes.md
+              if grep -q '[^[:space:]]' release-notes.md; then
+                echo "notes=release-notes.md" >> "$GITHUB_OUTPUT"
+                echo "Extracted release notes from $tag ($(wc -l < release-notes.md) lines)"
+              fi
             fi
           fi
 
