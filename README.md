@@ -58,6 +58,8 @@ Flashing again with Mio Flasher keeps your saved data.
 
 Download `mio-<version>.img.xz` from the [latest release](https://github.com/heyngra/Mio/releases/latest) and write it with [Rufus](https://rufus.ie) (DD image mode), [balenaEtcher](https://etcher.balena.io) or `dd`. The first boot sets up the rest of the stick.
 
+If your flasher of choice doesn't support auto decompression, you might need to do so manually. Refer to your installed software of choice for more guidance on decompressing `.xz` files.
+
 </details>
 
 ## Development
