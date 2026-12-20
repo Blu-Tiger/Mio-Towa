@@ -271,7 +271,8 @@ pub fn reason(error: &anyhow::Error) -> String {
 pub const DEV_VERSION: &str = "0.0.0";
 
 pub fn is_dev(version: &str) -> bool {
-    version.trim().trim_start_matches(['v', 'V']) == DEV_VERSION
+    let v = version.trim().trim_start_matches(['v', 'V']);
+    v == DEV_VERSION || v.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("dev-"))
 }
 
 pub fn version_in(os_release: &str) -> Option<String> {
@@ -603,10 +604,12 @@ mod tests {
     }
 
     #[test]
-    fn only_zero_version_is_a_dev_image() {
+    fn zero_and_dev_prefixed_versions_are_dev_images() {
         assert!(is_dev(DEV_VERSION));
         assert!(is_dev("v0.0.0"));
         assert!(is_dev(" 0.0.0 "));
+        assert!(is_dev("dev-887bd19"));
+        assert!(is_dev(" DEV-abc1234 "));
         assert!(!is_dev("0.0.1"));
         assert!(!is_dev("0.5.0-beta.1"));
         assert!(!is_dev(""));
