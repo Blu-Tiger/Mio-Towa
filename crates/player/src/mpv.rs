@@ -1,7 +1,7 @@
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use anyhow::{Context, Result, bail};
 use libloading::Library;
@@ -84,6 +84,7 @@ struct EventEndFile {
 
 macro_rules! api {
     ($($name:ident: $ty:ty),* $(,)?) => {
+        #[derive(Clone, Copy)]
         struct Api { $($name: $ty),* }
 
         impl Api {
@@ -158,6 +159,13 @@ pub struct Player {
     notifiers: Mutex<Vec<Box<Notify>>>,
     render_notifier: Mutex<Option<Box<Notify>>>,
     resolver: Mutex<Option<Box<GlResolver>>>,
+}
+
+struct LoadedLib {
+    api: Api,
+    // Keep libmpv loaded for the lifetime of the process: libmpv and its
+    // transitive dependencies (FFmpeg, audio/GL backends, Lua) are not safe to
+    // unload with dlclose() and can SIGSEGV during teardown if unmapped.
     _lib: Library,
 }
 
@@ -190,8 +198,9 @@ unsafe extern "C" fn trampoline(data: *mut c_void) {
     notify();
 }
 
-impl Player {
-    pub fn new() -> Result<Self> {
+fn load_api() -> Result<Api> {
+    static LIB: OnceLock<Result<LoadedLib, String>> = OnceLock::new();
+    let loaded = LIB.get_or_init(|| {
         let mut last_err = None;
         let mut lib = None;
         for path in candidate_libraries() {
@@ -204,12 +213,23 @@ impl Player {
             }
         }
         let Some(lib) = lib else {
-            bail!(
+            return Err(format!(
                 "could not load libmpv (set LIBMPV_PATH): {}",
                 last_err.map(|e| e.to_string()).unwrap_or_default()
-            );
+            ));
         };
-        let api = unsafe { Api::load(&lib)? };
+        let api = unsafe { Api::load(&lib) }.map_err(|e| format!("{e:#}"))?;
+        Ok(LoadedLib { api, _lib: lib })
+    });
+    match loaded {
+        Ok(loaded) => Ok(loaded.api),
+        Err(msg) => bail!("{msg}"),
+    }
+}
+
+impl Player {
+    pub fn new() -> Result<Self> {
+        let api = load_api()?;
         let handle = unsafe { (api.mpv_create)() };
         if handle.is_null() {
             bail!("mpv_create failed");
@@ -221,7 +241,6 @@ impl Player {
             notifiers: Mutex::new(Vec::new()),
             render_notifier: Mutex::new(None),
             resolver: Mutex::new(None),
-            _lib: lib,
         })
     }
 
