@@ -71,9 +71,14 @@ const LIBMPV_URL: &str = "https://github.com/shinchiro/mpv-winbuild-cmake/releas
 const LIBMPV_FILE: &str = "mpv-dev-x86_64-20261021-git-e471496c56.7z";
 const LIBMPV_SHA256: &str = "efc719eff3dc5954b4a5efc800632808bcec01cc9034940dd14e5eb7fe9ea633";
 const TEST_CLIP: &str = ".local/media/bbb_1080_h264.mp4";
+const DEFAULT_DISTRO: &str = "mio-build";
 
 pub fn distro() -> String {
-    env::var("MIO_DISTRO").unwrap_or_else(|_| "mio-build".into())
+    env::var("MIO_DISTRO").unwrap_or_else(|_| DEFAULT_DISTRO.into())
+}
+
+fn wsl_location() -> PathBuf {
+    crate::root().join(".local").join("wsl")
 }
 
 pub fn ensure_build_host() -> Result<(), String> {
@@ -81,6 +86,20 @@ pub fn ensure_build_host() -> Result<(), String> {
         let name = distro();
         if !distro_exists(&name) {
             install_distro(&name)?;
+        } else if let Some(err) = distro_missing_disk_error(&name) {
+            if can_auto_reinstall_distro(&name, &err, &wsl_location()) {
+                println!(
+                    "WSL distro '{name}' is registered but its virtual disk is missing; \
+                     unregistering and reinstalling it"
+                );
+                run(Command::new("wsl").args(["--unregister", &name]))?;
+                install_distro(&name)?;
+            } else {
+                return Err(format!(
+                    "WSL distro '{name}' is registered but its virtual disk could not be found \
+                     (run `wsl --unregister {name}` or reconnect its disk):\n{err}"
+                ));
+            }
         }
         distro_packages(&name)
     } else if uses_container() {
@@ -432,6 +451,22 @@ fn is_root() -> bool {
         .is_ok_and(|out| out.stdout.starts_with(b"0"))
 }
 
+fn decode_wsl_output(bytes: &[u8]) -> String {
+    // wsl.exe outputs UTF-16LE on Windows; decode UTF-16LE when NUL bytes are present.
+    if bytes.contains(&0) {
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
 fn distro_exists(name: &str) -> bool {
     let Ok(out) = Command::new("wsl")
         .args(["--list", "--all", "--quiet"])
@@ -442,28 +477,46 @@ fn distro_exists(name: &str) -> bool {
     if !out.status.success() {
         return false;
     }
-    // wsl.exe outputs UTF-16LE on Windows; decode UTF-16LE when NUL bytes are present.
-    let text = if out.stdout.contains(&0) {
-        let units: Vec<u16> = out
-            .stdout
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .copied()
-            .map(u16::from_le_bytes)
-            .collect();
-        String::from_utf16_lossy(&units)
-    } else {
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
-    text.lines()
+    decode_wsl_output(&out.stdout)
+        .lines()
         .map(|l| l.trim().trim_start_matches('\u{feff}'))
         .any(|l| l.eq_ignore_ascii_case(name))
 }
 
+fn is_missing_disk_error(output: &str) -> bool {
+    output.contains("Wsl/Service/CreateInstance/MountDisk/")
+        && (output.contains("ERROR_FILE_NOT_FOUND") || output.contains("ERROR_PATH_NOT_FOUND"))
+}
+
+fn can_auto_reinstall_distro(name: &str, error_output: &str, location: &Path) -> bool {
+    if name.eq_ignore_ascii_case(DEFAULT_DISTRO) {
+        return true;
+    }
+    let loc = location.display().to_string().to_ascii_lowercase();
+    error_output.to_ascii_lowercase().contains(&loc)
+}
+
+fn distro_missing_disk_error(name: &str) -> Option<String> {
+    let out = Command::new("wsl")
+        .args(["-d", name, "-u", "root", "--exec", "true"])
+        .output()
+        .ok()?;
+    if out.status.success() {
+        return None;
+    }
+    let stdout = decode_wsl_output(&out.stdout);
+    let stderr = decode_wsl_output(&out.stderr);
+    let combined = format!("{stdout}\n{stderr}");
+    is_missing_disk_error(&combined).then(|| combined.trim().to_string())
+}
+
 fn install_distro(name: &str) -> Result<(), String> {
     println!("installing the WSL distro '{name}' (Debian 13 from Microsoft's WSL catalogue)");
-    let location = crate::root().join(".local").join("wsl");
+    let location = wsl_location();
+    if location.exists() {
+        fs::remove_dir_all(&location)
+            .map_err(|e| format!("cannot clear stale {}: {e}", location.display()))?;
+    }
     run(Command::new("wsl").args([
         "--install",
         "-d",
@@ -737,7 +790,12 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PackageManager, builder_image_tag, has_command};
+    use std::path::Path;
+
+    use super::{
+        PackageManager, builder_image_tag, can_auto_reinstall_distro, decode_wsl_output,
+        has_command, is_missing_disk_error,
+    };
 
     #[test]
     fn package_mappings_are_non_empty() {
@@ -781,5 +839,38 @@ mod tests {
         assert_eq!(suffix.len(), 12);
         assert!(suffix.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(tag, builder_image_tag().unwrap());
+    }
+
+    #[test]
+    fn decode_wsl_output_handles_utf8_and_utf16le() {
+        assert_eq!(decode_wsl_output(b"mio-build\n"), "mio-build\n");
+        let utf16: Vec<u8> = "mio-build"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(decode_wsl_output(&utf16), "mio-build");
+    }
+
+    #[test]
+    fn detects_missing_wsl_disk_errors() {
+        let err = "Failed to attach disk 'E:\\Github\\animeos\\.local\\wsl\\ext4.vhdx' to WSL2: \
+                   Nie można odnaleźć określonego pliku.\n\
+                   Error code: Wsl/Service/CreateInstance/MountDisk/HCS/ERROR_FILE_NOT_FOUND";
+        assert!(is_missing_disk_error(err));
+        assert!(is_missing_disk_error(
+            "Error code: Wsl/Service/CreateInstance/MountDisk/HCS/ERROR_PATH_NOT_FOUND"
+        ));
+        assert!(!is_missing_disk_error("bash: command not found"));
+    }
+
+    #[test]
+    fn auto_reinstall_policy_protects_unrelated_custom_distros() {
+        let loc = Path::new(r"E:\Github\animeos\.local\wsl");
+        let repo_err = "Failed to attach disk 'E:\\Github\\animeos\\.local\\wsl\\ext4.vhdx'";
+        let external_err = "Failed to attach disk 'F:\\external\\ubuntu\\ext4.vhdx'";
+
+        assert!(can_auto_reinstall_distro("mio-build", external_err, loc));
+        assert!(can_auto_reinstall_distro("custom-mio", repo_err, loc));
+        assert!(!can_auto_reinstall_distro("Ubuntu", external_err, loc));
     }
 }
