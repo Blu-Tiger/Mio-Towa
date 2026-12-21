@@ -16,8 +16,8 @@ use mio_core::media::MediaKey;
 
 pub use bt_shared::{SharedBluetooth, SharedBluetoothData, format_shared_mac, shared_mac};
 pub use common::CommonCache;
-pub use crypt::{DeviceKeys, Salt, derive, load_or_create_salt};
-pub use file::{FileStore, out_of_space, rekey};
+pub use crypt::{DeviceKeys, Salt, derive, load_or_create_salt, portable};
+pub use file::{FileStore, has_saved_profile, out_of_space, rekey, rekey_profile};
 pub use json::{load_json, save_json};
 pub use keys::AliasStore;
 pub use memory::MemoryStore;

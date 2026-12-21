@@ -821,6 +821,58 @@ pub fn rekey(from: &Path, old: &DeviceKeys, to: &Path, new: &DeviceKeys) -> Resu
     Ok(())
 }
 
+pub fn has_saved_profile(dir: &Path, keys: &DeviceKeys) -> bool {
+    #[derive(Deserialize)]
+    struct ProfileProbe {
+        #[serde(default)]
+        settings: HashMap<String, serde::de::IgnoredAny>,
+        #[serde(default)]
+        watch: Vec<serde::de::IgnoredAny>,
+        #[serde(default)]
+        folders: Vec<serde::de::IgnoredAny>,
+    }
+
+    let Ok(bytes) = fs::read(dir.join(SEALED_FILE)) else {
+        return false;
+    };
+    let Ok(plain) = crypt::open(&keys.key, &bytes) else {
+        return false;
+    };
+    let Ok(probe) = serde_json::from_slice::<ProfileProbe>(&plain) else {
+        return false;
+    };
+    probe.settings.contains_key("onboarded") || !probe.watch.is_empty() || !probe.folders.is_empty()
+}
+
+pub fn rekey_profile(
+    from_dir: &Path,
+    from_cred: &Path,
+    old: &DeviceKeys,
+    to_dir: &Path,
+    to_cred: &Path,
+    new: &DeviceKeys,
+) -> Result<()> {
+    if to_dir.exists() {
+        fs::remove_dir_all(to_dir)
+            .with_context(|| format!("clearing empty profile at {}", to_dir.display()))?;
+    }
+    rekey(from_dir, old, to_dir, new)?;
+    match fs::read(from_cred) {
+        Ok(bytes) => {
+            let plain = crypt::open(&old.key, &bytes).context("decrypting profile credentials")?;
+            if let Some(parent) = to_cred.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            crypt::write_atomic(to_cred, &crypt::seal(&new.key, &plain)?)?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(e).with_context(|| format!("reading {}", from_cred.display()));
+        }
+    }
+    Ok(())
+}
+
 pub fn out_of_space(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
@@ -1879,6 +1931,53 @@ mod tests {
         assert_eq!(
             after_fold.watch(&updated.key).unwrap().unwrap().position,
             777.0
+        );
+    }
+
+    #[test]
+    fn rekey_profile_migrates_store_and_credentials_even_over_an_empty_target() {
+        let dir = TempDir::new("portable-migrate");
+        let salt = [11u8; 32];
+        let pc_a = crypt::derive(
+            Some(&MachineId {
+                digest: [2u8; 32],
+                sources: vec!["product_uuid"],
+            }),
+            &salt,
+        );
+        let portable = crypt::portable(&salt);
+
+        let old_dir = dir.0.join("machines").join(&pc_a.dir_name);
+        let old_cred = dir.0.join("credentials").join(&pc_a.dir_name);
+        let new_dir = dir.0.join("machines").join(&portable.dir_name);
+        let new_cred = dir.0.join("credentials").join(&portable.dir_name);
+
+        {
+            let store = FileStore::open_profile(&old_dir, &pc_a, old_cred.clone()).unwrap();
+            store.set_setting("onboarded", "1").unwrap();
+            store.set_setting("theme", "dusk").unwrap();
+            store
+                .set_setting("accounts", "{\"al\":\"secret\"}")
+                .unwrap();
+            store.flush().unwrap();
+        }
+        {
+            let empty = FileStore::open_profile(&new_dir, &portable, new_cred.clone()).unwrap();
+            empty.set_setting("onboarding_step", "welcome").unwrap();
+            empty.flush().unwrap();
+        }
+        assert!(!has_saved_profile(&new_dir, &portable));
+        assert!(has_saved_profile(&old_dir, &pc_a));
+
+        rekey_profile(&old_dir, &old_cred, &pc_a, &new_dir, &new_cred, &portable).unwrap();
+        assert!(has_saved_profile(&new_dir, &portable));
+
+        let reopened = FileStore::open_profile(&new_dir, &portable, new_cred).unwrap();
+        assert_eq!(reopened.setting("onboarded").unwrap().as_deref(), Some("1"));
+        assert_eq!(reopened.setting("theme").unwrap().as_deref(), Some("dusk"));
+        assert_eq!(
+            reopened.setting("accounts").unwrap().as_deref(),
+            Some("{\"al\":\"secret\"}")
         );
     }
 }

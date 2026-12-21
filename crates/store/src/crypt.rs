@@ -36,6 +36,17 @@ impl std::fmt::Debug for DeviceKeys {
     }
 }
 
+pub fn portable(salt: &Salt) -> DeviceKeys {
+    let mut key = [0u8; 32];
+    Hkdf::<Sha256>::new(Some(salt), b"mio portable")
+        .expand(b"mio store key", &mut key)
+        .expect("32 bytes fit");
+    DeviceKeys {
+        dir_name: "portable".into(),
+        key,
+    }
+}
+
 pub fn derive(machine: Option<&MachineId>, salt: &Salt) -> DeviceKeys {
     let Some(machine) = machine else {
         let mut key = [0u8; 32];

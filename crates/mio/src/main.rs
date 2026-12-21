@@ -11,7 +11,10 @@ use std::sync::atomic::Ordering;
 
 use mio_player::PlayerConfig;
 use mio_store::machine_id::{legacy_machine_id, machine_id, read_hardware_ids};
-use mio_store::{CommonCache, FileStore, MemoryStore, Store, derive, load_or_create_salt, rekey};
+use mio_store::{
+    CommonCache, FileStore, MemoryStore, Store, derive, has_saved_profile, load_or_create_salt,
+    portable, rekey_profile,
+};
 use mio_system::stick::Stick;
 use mio_ui::{DataState, Deps};
 
@@ -68,46 +71,45 @@ fn open_stick_store(mount: &Path) -> Opened {
         return ram(DataState::NoRoom);
     };
     let root = mount.join("mio");
-    let ids = read_hardware_ids();
-    let machine = machine_id(&ids);
     let mut common = None;
     let opened = (|| -> anyhow::Result<FileStore> {
         let salt = load_or_create_salt(&root.join("install-salt"))?;
         common = Some(CommonCache::new(&root.join(SHARED_DATA), &salt));
         stick.id = Some(salt.to_vec());
-        if machine.is_none() {
-            eprintln!(
-                "mio: this machine has no usable hardware ID, so its data is not bound to it"
-            );
-        }
-        let keys = derive(machine.as_ref(), &salt);
+        let keys = portable(&salt);
         let machines = root.join("machines");
+        let credentials_root = root.join("credentials");
         let dir = machines.join(&keys.dir_name);
-        let credentials = root.join("credentials").join(&keys.dir_name);
-        let legacy_profile = legacy_machine_id(&ids).and_then(|legacy| {
-            let old = derive(Some(&legacy), &salt);
-            let old_dir = machines.join(&old.dir_name);
-            (old_dir != dir && old_dir.is_dir()).then_some((old_dir, old))
-        });
-        if let Some((old_dir, old)) = &legacy_profile
-            && !dir.exists()
-            && !credentials.exists()
-        {
-            match rekey(old_dir, old, &dir, &keys) {
-                Ok(()) => eprintln!("mio: moved this machine's data to its new folder"),
-                Err(e) => {
-                    eprintln!("mio: cannot move this machine's data, so it stays as it was: {e:#}");
-                    return FileStore::open(old_dir, old);
+        let credentials = credentials_root.join(&keys.dir_name);
+
+        if !has_saved_profile(&dir, &keys) {
+            let ids = read_hardware_ids();
+            let machine = machine_id(&ids);
+            let candidates = [
+                machine.as_ref().map(|m| derive(Some(m), &salt)),
+                legacy_machine_id(&ids).map(|m| derive(Some(&m), &salt)),
+                Some(derive(None, &salt)),
+            ];
+            for old in candidates.into_iter().flatten() {
+                let old_dir = machines.join(&old.dir_name);
+                if old_dir == dir || !has_saved_profile(&old_dir, &old) {
+                    continue;
+                }
+                let old_cred = credentials_root.join(&old.dir_name);
+                match rekey_profile(&old_dir, &old_cred, &old, &dir, &credentials, &keys) {
+                    Ok(()) => {
+                        eprintln!(
+                            "mio: migrated this machine's profile to the cross-PC portable profile"
+                        );
+                        break;
+                    }
+                    Err(e) => {
+                        eprintln!("mio: cannot migrate the existing profile to portable: {e:#}");
+                    }
                 }
             }
         }
-        let store = FileStore::open_profile(&dir, &keys, credentials)?;
-        if let Some((old_dir, old)) = legacy_profile
-            && let Err(e) = FileStore::retire_legacy_credentials(&old_dir, &old)
-        {
-            eprintln!("mio: cannot retire the old profile's credentials: {e:#}");
-        }
-        Ok(store)
+        FileStore::open_profile(&dir, &keys, credentials)
     })();
     match opened {
         Ok(store) => {
@@ -116,12 +118,7 @@ fn open_stick_store(mount: &Path) -> Opened {
                 store.share_with(common);
             }
             store.set_on_detach(mio_ui::refresh);
-            (
-                Arc::new(store),
-                DataState::Stick,
-                Some(stick),
-                machine.is_none(),
-            )
+            (Arc::new(store), DataState::Stick, Some(stick), false)
         }
         Err(e) if !stick.is_present() => {
             eprintln!("mio: the stick is gone, so nothing is saved: {e:#}");
