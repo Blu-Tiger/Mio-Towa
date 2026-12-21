@@ -1,15 +1,21 @@
 name: Publish
 
-run-name: ${{ github.event.pull_request.merged && 'Publish' || 'Discard' }} ${{ github.event.pull_request.head.ref }}
+run-name: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.merged) && 'Publish' || 'Discard' }} ${{ github.event.pull_request.head.ref || format('release/{0}', inputs.tag) }}
 
 on:
   pull_request_target:
     types: [closed]
     branches: [master]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version of a merged release pull request, such as v1.2.3
+        required: true
+        type: string
 
 concurrency:
-  group: release-pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: ${{ !github.event.pull_request.merged }}
+  group: release-pr-${{ github.event.pull_request.number || inputs.tag }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' && !github.event.pull_request.merged }}
 
 permissions:
   contents: read
@@ -17,14 +23,45 @@ permissions:
 env:
   GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
-  BRANCH: ${{ github.event.pull_request.head.ref }}
-  NUMBER: ${{ github.event.pull_request.number }}
-  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-  MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+  BRANCH: ${{ github.event.pull_request.head.ref || format('release/{0}', inputs.tag) }}
 
 jobs:
+  resolve:
+    if: ${{ (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (startsWith(github.event.pull_request.head.ref, 'release/v') && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+      head: ${{ steps.pr.outputs.head }}
+      merge: ${{ steps.pr.outputs.merge }}
+      merged: ${{ steps.pr.outputs.merged }}
+    steps:
+      - id: pr
+        name: Find the release pull request
+        env:
+          EVENT_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if ! printf '%s' "$BRANCH" | grep -Eq '^release/v[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.[0-9]+)?$'; then
+            echo "::error::$BRANCH is not release/v<major>.<minor>.<patch>[-beta.N|-rc.N]"
+            exit 1
+          fi
+          number="$EVENT_NUMBER"
+          if [ -z "$number" ]; then
+            number=$(gh pr list --base master --head "$BRANCH" --state merged --json number,isCrossRepository \
+              --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')
+          fi
+          if [ -z "$number" ]; then
+            echo "::error::no merged release pull request for $BRANCH"
+            exit 1
+          fi
+          gh api "repos/$GH_REPO/pulls/$number" \
+            --jq '"number=\(.number)", "head=\(.head.sha)", "merge=\(.merge_commit_sha)", "merged=\(.merged)"' >> "$GITHUB_OUTPUT"
+
   discard:
-    if: ${{ !github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'release/v') && github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: resolve
+    if: ${{ needs.resolve.outputs.merged == 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -38,13 +75,18 @@ jobs:
           fi
 
   verify:
-    if: ${{ github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'release/v') && github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: resolve
+    if: ${{ needs.resolve.outputs.merged == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       actions: read
       contents: write
       pull-requests: read
+    env:
+      NUMBER: ${{ needs.resolve.outputs.number }}
+      HEAD_SHA: ${{ needs.resolve.outputs.head }}
+      MERGE_SHA: ${{ needs.resolve.outputs.merge }}
     outputs:
       tag: ${{ steps.draft.outputs.tag }}
       manifest: ${{ steps.draft.outputs.manifest }}
@@ -95,7 +137,7 @@ jobs:
           echo "sums=$(digest SHA256SUMS)" >> "$GITHUB_OUTPUT"
 
   sign:
-    needs: verify
+    needs: [resolve, verify]
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -106,7 +148,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ needs.resolve.outputs.merge }}
           sparse-checkout: crates/update/keys/ci-release.hex
           sparse-checkout-cone-mode: false
 
@@ -157,13 +199,16 @@ jobs:
           gh release upload "$TAG" manifest.sig SHA256SUMS.sig --clobber
 
   publish:
-    needs: [verify, sign]
+    needs: [resolve, verify, sign]
     if: ${{ always() && needs.verify.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: write
       pull-requests: read
+    env:
+      NUMBER: ${{ needs.resolve.outputs.number }}
+      MERGE_SHA: ${{ needs.resolve.outputs.merge }}
     steps:
       - name: Tag the merge commit and publish the release
         env:
