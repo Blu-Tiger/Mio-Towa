@@ -57,6 +57,7 @@ run_app() {
 
 run_until_quit() {
 	fails=0
+	sw_fallback=0
 	while :; do
 		if [ -f "$RUN/player.log" ] && [ "$(wc -c <"$RUN/player.log" 2>/dev/null || echo 0)" -gt 8388608 ]; then
 			tail -c 262144 "$RUN/player.log" >"$RUN/player.log.tmp" 2>/dev/null && mv -f "$RUN/player.log.tmp" "$RUN/player.log"
@@ -75,6 +76,13 @@ run_until_quit() {
 		*)
 			fails=$((fails + 1))
 			tail -n 5 "$RUN/player.log" | sed 's/^/MIO: PLAYER_LOG /'
+			if [ "$sw_fallback" = 0 ] && tail -n 20 "$RUN/player.log" 2>/dev/null | grep -qE 'Unable to create the wlroots renderer|Could not initialize renderer|Failed to initialize EGL|Failed to initialize output rendering'; then
+				sw_fallback=1
+				fails=0
+				say "PLAYER_FALLBACK retrying with software renderer"
+				export WLR_RENDERER_ALLOW_SOFTWARE=1 WLR_RENDERER=pixman LIBGL_ALWAYS_SOFTWARE=1
+				continue
+			fi
 			if [ "$fails" -ge 3 ]; then
 				fails=0
 				mio-crashed "$RUN/player.log"
