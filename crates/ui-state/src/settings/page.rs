@@ -142,7 +142,6 @@ fn groups_of(state: &SettingsState, view: &SettingsView) -> Vec<(&'static str, V
                 Item::HiddenShows,
                 Item::Data,
                 Item::ClearCache,
-                Item::ShareCache,
             ]);
             if state.stick_attached {
                 rows.push(Item::Eject);

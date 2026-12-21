@@ -193,7 +193,6 @@ flags![
     ("reduce_motion", reduce_motion),
     ("touch_gestures", touch_gestures),
     ("natural_scroll", natural_scroll),
-    ("share_cache", share_cache),
     ("private_mode", private_mode),
     ("episode_alerts", episode_alerts),
     ("dim_idle", dim_idle),
@@ -375,6 +374,7 @@ impl Prefs {
         for (name, get, _) in FLAGS {
             let _ = store.set_flag(name, get(self));
         }
+        let _ = store.set_flag("share_cache", false);
         self.night.save(store);
         let put = |name: &str, value: String| {
             let _ = store.set_setting(name, &value);

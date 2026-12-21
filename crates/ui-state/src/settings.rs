@@ -724,7 +724,7 @@ mod tests {
             reduce_motion: true,
             touch_gestures: false,
             natural_scroll: false,
-            share_cache: true,
+            share_cache: false,
             mark_watched: 95,
             private_mode: true,
             episode_alerts: false,
@@ -1661,5 +1661,29 @@ mod tests {
             ("Switching...", "loader-circle", true)
         );
         assert_eq!(state.activate(row.id, &mut prefs), None);
+    }
+
+    #[test]
+    fn share_cache_is_hidden_and_forced_off() {
+        let store = MemoryStore::new();
+        store.set_flag("share_cache", true).unwrap();
+        let prefs = Prefs::load(&store);
+        assert!(!prefs.share_cache);
+        prefs.save(&store);
+        assert!(!store.flag("share_cache", true));
+
+        let mut state = SettingsState::new(false, true);
+        let storage = Category::ALL
+            .iter()
+            .position(|c| *c == Category::Storage)
+            .unwrap();
+        state.select_category(storage);
+        let page = state.page(&view(&prefs, &[]));
+        assert!(
+            page.groups
+                .iter()
+                .flat_map(|g| &g.rows)
+                .all(|r| r.title != "Share show info with other PCs")
+        );
     }
 }

@@ -24,7 +24,7 @@ impl App {
         if let Err(e) = mio_system::set_natural_scroll(self.prefs.natural_scroll) {
             eprintln!("mio: cannot apply touchpad natural scrolling: {e:#}");
         }
-        self.store.set_sharing(self.prefs.share_cache);
+        self.store.set_sharing(false);
         self.save_prefs();
         if titles_changed {
             self.rebuild_library();
