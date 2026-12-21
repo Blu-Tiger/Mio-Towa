@@ -13,6 +13,13 @@ if [ -x /usr/sbin/losetup ]; then
 elif [ -x /sbin/losetup ]; then
 	copy_exec /sbin/losetup /sbin/losetup
 fi
+for bin in ntfs-3g fusermount3 fusermount; do
+	if [ -x "/usr/bin/$bin" ]; then
+		copy_exec "/usr/bin/$bin" "/usr/bin/$bin"
+	elif [ -x "/bin/$bin" ]; then
+		copy_exec "/bin/$bin" "/bin/$bin"
+	fi
+done
 
 for moddir in "${DESTDIR}"/usr/lib/modules/*/kernel "${DESTDIR}"/lib/modules/*/kernel; do
 	[ -d "$moddir" ] || continue

@@ -403,17 +403,61 @@ mio_ventoy_setup()
 		v_at=$((v_at + 1))
 	done
 	mio_message find
-	for m in exfat ntfs3 ext4 vfat xfs udf nls_utf8 nls_cp437 nls_ascii; do
+	for m in nls_utf8 nls_cp437 nls_ascii; do
 		modprobe "$m" 2>/dev/null
 	done
 	mkdir -p "$work/ventoy-part"
+	v_raw_fs=
+	v_probe=
+	if command -v blkid >/dev/null 2>&1; then
+		v_raw_fs=$(blkid -s TYPE -o value "/dev/$vtoy_part" 2>/dev/null)
+		case "$v_raw_fs" in
+		ntfs) v_probe=ntfs3 ;;
+		ext2 | ext3 | ext4) v_probe=ext4 ;;
+		exfat | vfat | xfs | udf | btrfs) v_probe="$v_raw_fs" ;;
+		esac
+	fi
 	v_mounted=0
-	if [ -n "$vtoy_fs" ] && mount -t "$vtoy_fs" -o ro "/dev/$vtoy_part" "$work/ventoy-part" 2>/dev/null; then
-		v_mounted=1
-	elif mount -o ro "/dev/$vtoy_part" "$work/ventoy-part" 2>/dev/null; then
+	v_actual_fs=
+	v_tried=
+	for v_try_fs in $v_probe $vtoy_fs exfat ntfs3 vfat ext4 xfs udf btrfs; do
+		case " $v_tried " in
+		*" $v_try_fs "*) continue ;;
+		esac
+		v_tried="$v_tried $v_try_fs"
+		modprobe "$v_try_fs" 2>/dev/null
+		if mount -t "$v_try_fs" -o ro "/dev/$vtoy_part" "$work/ventoy-part" 2>/dev/null; then
+			v_mounted=1
+			v_actual_fs="$v_try_fs"
+			break
+		fi
+		if [ "$v_try_fs" = ntfs3 ]; then
+			v_ntfs3_err=$(mount -t ntfs3 -o ro,force "/dev/$vtoy_part" "$work/ventoy-part" 2>&1) && {
+				v_mounted=1
+				v_actual_fs=ntfs3
+				break
+			}
+			mio_say "ntfs3 failed: $v_ntfs3_err"
+			if command -v ntfs-3g >/dev/null 2>&1; then
+				modprobe fuse 2>/dev/null
+				udevadm settle --timeout=2 2>/dev/null
+				[ -c /dev/fuse ] || mknod /dev/fuse c 10 229 2>/dev/null
+				v_ntfs3g_err=$(ntfs-3g -o ro "/dev/$vtoy_part" "$work/ventoy-part" 2>&1) && {
+					v_mounted=1
+					v_actual_fs=ntfs3
+					break
+				}
+				mio_say "ntfs-3g failed: $v_ntfs3g_err"
+			else
+				mio_say "ntfs-3g not found in initramfs"
+			fi
+		fi
+	done
+	if [ "$v_mounted" = 0 ] && mount -o ro "/dev/$vtoy_part" "$work/ventoy-part" 2>/dev/null; then
 		v_mounted=1
 	fi
-	[ "$v_mounted" = 1 ] || mio_fatal failed "mio: cannot mount Ventoy partition /dev/$vtoy_part"
+	[ "$v_mounted" = 1 ] || mio_fatal failed "mio: cannot mount Ventoy partition /dev/$vtoy_part (type=${v_raw_fs:-unknown}, vtoy_part_type=$vtoy_part_type)"
+	[ -n "$v_actual_fs" ] && vtoy_fs="$v_actual_fs"
 	vtoy_img="$work/ventoy-part$vtoy_img_path"
 	if [ -L "$vtoy_img" ] || [ ! -f "$vtoy_img" ]; then
 		umount "$work/ventoy-part" 2>/dev/null

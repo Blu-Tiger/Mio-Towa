@@ -73,12 +73,13 @@ ventoy_mount_host() {
 		;;
 	ntfs3)
 		mount -t ntfs3 -o "${v_mode},noatime,nodev,nosuid,noexec,iocharset=utf8" "$v_dev" "$VENTOY_HOST" 2>/dev/null && return 0
+		[ "$v_mode" = ro ] && mount -t ntfs3 -o "ro,force,noatime,nodev,nosuid,noexec,iocharset=utf8" "$v_dev" "$VENTOY_HOST" 2>/dev/null && return 0
 		command -v ntfs-3g >/dev/null 2>&1 && ntfs-3g -o "${v_mode},noatime,nodev,nosuid,noexec" "$v_dev" "$VENTOY_HOST" 2>/dev/null && return 0
 		;;
 	vfat)
 		mount -t vfat -o "${v_mode},noatime,nodev,nosuid,noexec,iocharset=utf8" "$v_dev" "$VENTOY_HOST" 2>/dev/null && return 0
 		;;
-	ext4 | xfs | udf)
+	ext4 | xfs | udf | btrfs)
 		mount -t "$v_type" -o "${v_mode},noatime,nodev,nosuid,noexec" "$v_dev" "$VENTOY_HOST" 2>/dev/null && return 0
 		;;
 	esac

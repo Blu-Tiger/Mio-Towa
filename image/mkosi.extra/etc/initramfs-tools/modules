@@ -8,6 +8,8 @@ ntfs3
 ext4
 xfs
 udf
+btrfs
+fuse
 nls_cp437
 nls_ascii
 nls_utf8
