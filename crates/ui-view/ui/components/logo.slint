@@ -6,17 +6,31 @@ export component MioLogo inherits Rectangle {
     height: root.size;
     border-radius: root.size * 14 / 44;
     background: Theme.surface-2;
-    Text {
+
+    VerticalLayout {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
-        text: "澪";
-        color: Theme.text;
-        font-size: root.size * 16 / 44;
-        font-weight: 700;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+        alignment: center;
+        spacing: 0px;
+
+        Text {
+            text: "澪";
+            color: Theme.text;
+            font-size: root.size * 13 / 44;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            text: "永遠";
+            color: Theme.text;
+            font-size: root.size * 13 / 44;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
     }
+
     @children
 }
