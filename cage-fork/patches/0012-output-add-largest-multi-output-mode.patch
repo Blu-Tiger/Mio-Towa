@@ -1,0 +1,579 @@
+From 1673b048b13370de72de885cc8da52674bdc4b3b Mon Sep 17 00:00:00 2001
+From: Blu-Tiger <65156144+Blu-Tiger@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:11:35 +0100
+Subject: [PATCH] output: add largest multi-output mode
+
+---
+ cage.1.scd                |   1 +
+ cage.c                    |   3 +
+ meson.build               |   8 ++
+ output.c                  | 271 ++++++++++++++++++++++++++++----------
+ output.h                  |   2 +
+ output_select.c           |  22 ++++
+ output_select.h           |  20 +++
+ server.h                  |   1 +
+ test/output_select_test.c |  72 ++++++++++
+ 9 files changed, 334 insertions(+), 66 deletions(-)
+ create mode 100644 output_select.c
+ create mode 100644 output_select.h
+ create mode 100644 test/output_select_test.c
+
+diff --git a/cage.1.scd b/cage.1.scd
+index 0894f5d..f8465d1 100644
+--- a/cage.1.scd
++++ b/cage.1.scd
+@@ -25,6 +25,7 @@ activities outside the scope of the running application are prevented.
+ *-m* <mode>
+ 	Set the multi-monitor behavior. Supported modes are:
+ 	*last* Cage uses only the last connected monitor.
++	*largest* Cage uses only the largest connected monitor.
+ 	*extend* Cage extends the display across all connected monitors.
+ 
+ *-s*
+diff --git a/cage.c b/cage.c
+index 72787b2..56202a3 100644
+--- a/cage.c
++++ b/cage.c
+@@ -235,6 +235,7 @@ usage(FILE *file, const char *cage)
+ 		" -d\t Don't draw client side decorations, when possible\n"
+ 		" -h\t Display this help message\n"
+ 		" -m extend Extend the display across all connected outputs (default)\n"
++		" -m largest Use only the largest connected output\n"
+ 		" -m last Use only the last connected output\n"
+ 		" -s\t Allow VT switching\n"
+ 		" -v\t Show the version number and exit\n"
+@@ -258,6 +259,8 @@ parse_args(struct cg_server *server, int argc, char *argv[])
+ 		case 'm':
+ 			if (strcmp(optarg, "last") == 0) {
+ 				server->output_mode = CAGE_MULTI_OUTPUT_MODE_LAST;
++			} else if (strcmp(optarg, "largest") == 0) {
++				server->output_mode = CAGE_MULTI_OUTPUT_MODE_LARGEST;
+ 			} else if (strcmp(optarg, "extend") == 0) {
+ 				server->output_mode = CAGE_MULTI_OUTPUT_MODE_EXTEND;
+ 			}
+diff --git a/meson.build b/meson.build
+index 11d05e8..a8a97c2 100644
+--- a/meson.build
++++ b/meson.build
+@@ -116,6 +116,7 @@ cage_sources = [
+   'idle_inhibit_v1.c',
+   'mode_select.c',
+   'output.c',
++  'output_select.c',
+   'seat.c',
+   'view.c',
+   'xdg_shell.c',
+@@ -128,6 +129,7 @@ cage_headers = [
+   'idle_inhibit_v1.h',
+   'mode_select.h',
+   'output.h',
++  'output_select.h',
+   'seat.h',
+   'server.h',
+   'view.h',
+@@ -168,3 +170,9 @@ mode_select_test = executable(
+   dependencies: [wlroots, wayland_server],
+ )
+ test('mode_select', mode_select_test)
++
++output_select_test = executable(
++  'output_select_test',
++  ['test/output_select_test.c', 'output_select.c'],
++)
++test('output_select', output_select_test)
+diff --git a/output.c b/output.c
+index 9a86db2..d99c8ce 100644
+--- a/output.c
++++ b/output.c
+@@ -97,7 +97,141 @@ output_layout_remove(struct cg_output *output)
+ 	wlr_output_layout_remove(output->server->output_layout, output->wlr_output);
+ }
+ 
++static bool
++output_set_fastest_mode(struct wlr_output *wlr_output, struct wlr_output_mode *preferred_mode,
++			struct wlr_output_state *state)
++{
++	if (!preferred_mode) {
++		return false;
++	}
++	int32_t below = INT32_MAX;
++	struct wlr_output_mode *mode;
++	while ((mode = mode_select_next(&wlr_output->modes, preferred_mode, below)) != NULL) {
++		wlr_output_state_set_mode(state, mode);
++		if (wlr_output_test_state(wlr_output, state)) {
++			return true;
++		}
++		below = mode->refresh;
++	}
++	return false;
++}
++
+ static void
++output_try_adaptive_sync(struct wlr_output *wlr_output, struct wlr_output_state *state)
++{
++	if (getenv("CAGE_NO_VRR") != NULL || !wlr_output->adaptive_sync_supported) {
++		return;
++	}
++	wlr_output_state_set_adaptive_sync_enabled(state, true);
++	if (!wlr_output_test_state(wlr_output, state)) {
++		wlr_log(WLR_INFO, "Output %s rejected adaptive sync", wlr_output->name);
++		wlr_output_state_set_adaptive_sync_enabled(state, false);
++	}
++}
++
++static void
++output_configure_state(struct wlr_output *wlr_output, struct wlr_output_state *state)
++{
++	wlr_output_state_set_enabled(state, true);
++	if (!wl_list_empty(&wlr_output->modes)) {
++		struct wlr_output_mode *preferred_mode = wlr_output_preferred_mode(wlr_output);
++		if (output_set_fastest_mode(wlr_output, preferred_mode, state)) {
++		} else if (preferred_mode) {
++			wlr_output_state_set_mode(state, preferred_mode);
++		}
++		if (!wlr_output_test_state(wlr_output, state)) {
++			struct wlr_output_mode *mode;
++			wl_list_for_each (mode, &wlr_output->modes, link) {
++				if (mode == preferred_mode) {
++					continue;
++				}
++
++				wlr_output_state_set_mode(state, mode);
++				if (wlr_output_test_state(wlr_output, state)) {
++					break;
++				}
++			}
++		}
++	}
++
++	output_try_adaptive_sync(wlr_output, state);
++}
++
++static struct cg_output_metrics
++output_collect_metrics(struct wlr_output *wlr_output)
++{
++	struct cg_output_metrics metrics = {
++		.phys_width = wlr_output->phys_width,
++		.phys_height = wlr_output->phys_height,
++		.width = wlr_output->width,
++		.height = wlr_output->height,
++		.refresh = wlr_output->refresh,
++	};
++
++	if (!wl_list_empty(&wlr_output->modes)) {
++		struct wlr_output_mode *preferred_mode = wlr_output_preferred_mode(wlr_output);
++		struct wlr_output_mode *chosen = NULL;
++		if (preferred_mode) {
++			chosen = mode_select_next(&wlr_output->modes, preferred_mode, INT32_MAX);
++			if (!chosen) {
++				chosen = preferred_mode;
++			}
++		} else {
++			struct wlr_output_mode *mode;
++			wl_list_for_each (mode, &wlr_output->modes, link) {
++				if (!chosen) {
++					chosen = mode;
++					continue;
++				}
++				int64_t mode_px = (int64_t)mode->width * (int64_t)mode->height;
++				int64_t chosen_px = (int64_t)chosen->width * (int64_t)chosen->height;
++				if (mode_px > chosen_px || (mode_px == chosen_px && mode->refresh > chosen->refresh)) {
++					chosen = mode;
++				}
++			}
++		}
++		if (chosen) {
++			metrics.width = chosen->width;
++			metrics.height = chosen->height;
++			metrics.refresh = chosen->refresh;
++		}
++	}
++
++	return metrics;
++}
++
++static struct cg_output *
++output_find_enabled(struct cg_server *server, struct cg_output *exclude)
++{
++	struct cg_output *output;
++	wl_list_for_each (output, &server->outputs, link) {
++		if (output == exclude) {
++			continue;
++		}
++		if (output->wlr_output->enabled) {
++			return output;
++		}
++	}
++	return NULL;
++}
++
++static struct cg_output *
++output_find_largest(struct cg_server *server, struct cg_output *exclude)
++{
++	struct cg_output *best = NULL;
++	struct cg_output *output;
++	wl_list_for_each (output, &server->outputs, link) {
++		if (output == exclude) {
++			continue;
++		}
++		if (!best || output_metrics_is_larger(&output->metrics, &best->metrics)) {
++			best = output;
++		}
++	}
++	return best;
++}
++
++static bool
+ output_enable(struct cg_output *output)
+ {
+ 	struct wlr_output *wlr_output = output->wlr_output;
+@@ -107,14 +241,26 @@ output_enable(struct cg_output *output)
+ 	 * duplicate the enabled property in cg_output. */
+ 	wlr_log(WLR_DEBUG, "Enabling output %s", wlr_output->name);
+ 
+-	struct wlr_output_state state = {0};
+-	wlr_output_state_set_enabled(&state, true);
++	struct wlr_output_state state;
++	wlr_output_state_init(&state);
++	output_configure_state(wlr_output, &state);
+ 
+-	if (wlr_output_commit_state(wlr_output, &state)) {
++	bool ok = wlr_output_commit_state(wlr_output, &state);
++	wlr_output_state_finish(&state);
++	if (ok) {
++		if (wlr_output->width > 0 && wlr_output->height > 0) {
++			output->metrics.width = wlr_output->width;
++			output->metrics.height = wlr_output->height;
++			output->metrics.refresh = wlr_output->refresh;
++		}
++		wlr_log(WLR_INFO, "Output %s: %dx%d @ %.3f Hz, adaptive sync %s", wlr_output->name, wlr_output->width,
++			wlr_output->height, wlr_output->refresh / 1000.0,
++			wlr_output->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED ? "on" : "off");
+ 		output_layout_add_auto(output);
+ 	}
+ 
+ 	update_output_manager_config(output->server);
++	return ok;
+ }
+ 
+ static void
+@@ -295,6 +441,20 @@ output_destroy(struct cg_output *output)
+ 		struct cg_output *prev = wl_container_of(server->outputs.next, prev, link);
+ 		output_enable(prev);
+ 		view_position_all(server);
++	} else if (!server->terminated && server->output_mode == CAGE_MULTI_OUTPUT_MODE_LARGEST &&
++		   !wl_list_empty(&server->outputs)) {
++		if (!output_find_enabled(server, NULL)) {
++			struct cg_output *best = output_find_largest(server, NULL);
++			if (best) {
++				output_enable(best);
++				view_position_all(server);
++				if (server->seat) {
++					seat_center_cursor(server->seat);
++				}
++			}
++		} else {
++			update_output_manager_config(server);
++		}
+ 	}
+ }
+ 
+@@ -305,37 +465,6 @@ handle_output_destroy(struct wl_listener *listener, void *data)
+ 	output_destroy(output);
+ }
+ 
+-static bool
+-output_set_fastest_mode(struct wlr_output *wlr_output, struct wlr_output_mode *preferred_mode, struct wlr_output_state *state)
+-{
+-	if (!preferred_mode) {
+-		return false;
+-	}
+-	int32_t below = INT32_MAX;
+-	struct wlr_output_mode *mode;
+-	while ((mode = mode_select_next(&wlr_output->modes, preferred_mode, below)) != NULL) {
+-		wlr_output_state_set_mode(state, mode);
+-		if (wlr_output_test_state(wlr_output, state)) {
+-			return true;
+-		}
+-		below = mode->refresh;
+-	}
+-	return false;
+-}
+-
+-static void
+-output_try_adaptive_sync(struct wlr_output *wlr_output, struct wlr_output_state *state)
+-{
+-	if (getenv("CAGE_NO_VRR") != NULL || !wlr_output->adaptive_sync_supported) {
+-		return;
+-	}
+-	wlr_output_state_set_adaptive_sync_enabled(state, true);
+-	if (!wlr_output_test_state(wlr_output, state)) {
+-		wlr_log(WLR_INFO, "Output %s rejected adaptive sync", wlr_output->name);
+-		wlr_output_state_set_adaptive_sync_enabled(state, false);
+-	}
+-}
+-
+ void
+ handle_new_output(struct wl_listener *listener, void *data)
+ {
+@@ -374,51 +503,61 @@ handle_new_output(struct wl_listener *listener, void *data)
+ 		return;
+ 	}
+ 
+-	struct wlr_output_state state = {0};
+-	wlr_output_state_set_enabled(&state, true);
+-	if (!wl_list_empty(&wlr_output->modes)) {
+-		struct wlr_output_mode *preferred_mode = wlr_output_preferred_mode(wlr_output);
+-		if (output_set_fastest_mode(wlr_output, preferred_mode, &state)) {
+-		} else if (preferred_mode) {
+-			wlr_output_state_set_mode(&state, preferred_mode);
++	output->metrics = output_collect_metrics(wlr_output);
++
++	if (!wlr_xcursor_manager_load(server->seat->xcursor_manager, wlr_output->scale)) {
++		wlr_log(WLR_ERROR, "Cannot load XCursor theme for output '%s' with scale %f", wlr_output->name,
++			wlr_output->scale);
++	}
++
++	if (server->output_mode == CAGE_MULTI_OUTPUT_MODE_LARGEST) {
++		struct cg_output *active = output_find_enabled(server, output);
++		if (active && !output_metrics_is_larger(&output->metrics, &active->metrics)) {
++			wlr_log(WLR_INFO,
++				"Output %s (%dx%d, %dx%d mm) kept disabled; %s (%dx%d, %dx%d mm) is larger",
++				wlr_output->name, output->metrics.width, output->metrics.height,
++				output->metrics.phys_width, output->metrics.phys_height, active->wlr_output->name,
++				active->metrics.width, active->metrics.height, active->metrics.phys_width,
++				active->metrics.phys_height);
++			struct wlr_output_state disabled_state;
++			wlr_output_state_init(&disabled_state);
++			wlr_output_state_set_enabled(&disabled_state, false);
++			wlr_output_commit_state(wlr_output, &disabled_state);
++			wlr_output_state_finish(&disabled_state);
++			update_output_manager_config(server);
++			return;
+ 		}
+-		if (!wlr_output_test_state(wlr_output, &state)) {
+-			struct wlr_output_mode *mode;
+-			wl_list_for_each (mode, &wlr_output->modes, link) {
+-				if (mode == preferred_mode) {
+-					continue;
+-				}
+ 
+-				wlr_output_state_set_mode(&state, mode);
+-				if (wlr_output_test_state(wlr_output, &state)) {
+-					break;
+-				}
++		struct cg_output *other;
++		wl_list_for_each (other, &server->outputs, link) {
++			if (other != output) {
++				output_disable(other);
++			}
++		}
++
++		if (!output_enable(output)) {
++			wlr_log(WLR_ERROR, "Failed to enable larger output %s, falling back", wlr_output->name);
++			struct cg_output *fallback = output_find_largest(server, output);
++			if (fallback) {
++				output_enable(fallback);
+ 			}
+ 		}
+-	}
+ 
+-	output_try_adaptive_sync(wlr_output, &state);
++		view_position_all(server);
++		if (server->seat) {
++			seat_center_cursor(server->seat);
++		}
++		return;
++	}
+ 
+ 	if (server->output_mode == CAGE_MULTI_OUTPUT_MODE_LAST && wl_list_length(&server->outputs) > 1) {
+ 		struct cg_output *next = wl_container_of(output->link.next, next, link);
+ 		output_disable(next);
+ 	}
+ 
+-	if (!wlr_xcursor_manager_load(server->seat->xcursor_manager, wlr_output->scale)) {
+-		wlr_log(WLR_ERROR, "Cannot load XCursor theme for output '%s' with scale %f", wlr_output->name,
+-			wlr_output->scale);
+-	}
+-
+-	wlr_log(WLR_DEBUG, "Enabling new output %s", wlr_output->name);
+-	if (wlr_output_commit_state(wlr_output, &state)) {
+-		wlr_log(WLR_INFO, "Output %s: %dx%d @ %.3f Hz, adaptive sync %s", wlr_output->name, wlr_output->width,
+-			wlr_output->height, wlr_output->refresh / 1000.0,
+-			wlr_output->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED ? "on" : "off");
+-		output_layout_add_auto(output);
+-	}
++	output_enable(output);
+ 
+ 	view_position_all(output->server);
+-	update_output_manager_config(output->server);
+ }
+ 
+ void
+diff --git a/output.h b/output.h
+index 7074b49..32b26bc 100644
+--- a/output.h
++++ b/output.h
+@@ -4,6 +4,7 @@
+ #include <wayland-server-core.h>
+ #include <wlr/types/wlr_output.h>
+ 
++#include "output_select.h"
+ #include "server.h"
+ #include "view.h"
+ 
+@@ -17,6 +18,7 @@ struct cg_output {
+ 	struct wl_listener destroy;
+ 	struct wl_listener frame;
+ 
++	struct cg_output_metrics metrics;
+ 	bool gamma_lut_changed;
+ 
+ 	struct wl_list link; // cg_server::outputs
+diff --git a/output_select.c b/output_select.c
+new file mode 100644
+index 0000000..70e161e
+--- /dev/null
++++ b/output_select.c
+@@ -0,0 +1,22 @@
++#include "output_select.h"
++
++bool
++output_metrics_is_larger(const struct cg_output_metrics *candidate, const struct cg_output_metrics *current)
++{
++	if (candidate->phys_width > 0 && candidate->phys_height > 0 &&
++	    current->phys_width > 0 && current->phys_height > 0) {
++		int64_t cand_phys = (int64_t)candidate->phys_width * (int64_t)candidate->phys_height;
++		int64_t curr_phys = (int64_t)current->phys_width * (int64_t)current->phys_height;
++		if (cand_phys != curr_phys) {
++			return cand_phys > curr_phys;
++		}
++	}
++
++	int64_t cand_pixels = (int64_t)candidate->width * (int64_t)candidate->height;
++	int64_t curr_pixels = (int64_t)current->width * (int64_t)current->height;
++	if (cand_pixels != curr_pixels) {
++		return cand_pixels > curr_pixels;
++	}
++
++	return candidate->refresh > current->refresh;
++}
+diff --git a/output_select.h b/output_select.h
+new file mode 100644
+index 0000000..2c09f55
+--- /dev/null
++++ b/output_select.h
+@@ -0,0 +1,20 @@
++#ifndef CG_OUTPUT_SELECT_H
++#define CG_OUTPUT_SELECT_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++struct cg_output_metrics {
++	int32_t phys_width;
++	int32_t phys_height;
++	int32_t width;
++	int32_t height;
++	int32_t refresh;
++};
++
++/* Returns true if candidate is strictly larger than current.
++ * Compares physical area (mm^2) when both outputs report valid physical
++ * dimensions, then pixel area, then refresh rate (mHz). */
++bool output_metrics_is_larger(const struct cg_output_metrics *candidate, const struct cg_output_metrics *current);
++
++#endif
+diff --git a/server.h b/server.h
+index d3ca436..fcfe167 100644
+--- a/server.h
++++ b/server.h
+@@ -16,6 +16,7 @@
+ enum cg_multi_output_mode {
+ 	CAGE_MULTI_OUTPUT_MODE_EXTEND,
+ 	CAGE_MULTI_OUTPUT_MODE_LAST,
++	CAGE_MULTI_OUTPUT_MODE_LARGEST,
+ };
+ 
+ struct cg_server {
+diff --git a/test/output_select_test.c b/test/output_select_test.c
+new file mode 100644
+index 0000000..a746b1e
+--- /dev/null
++++ b/test/output_select_test.c
+@@ -0,0 +1,72 @@
++#include <assert.h>
++#include <stdio.h>
++
++#include "../output_select.h"
++
++int
++main(void)
++{
++	/* Physically larger 27" 1080p monitor beats high-DPI 14" laptop panel. */
++	struct cg_output_metrics laptop_hidpi = {
++		.phys_width = 302,
++		.phys_height = 189,
++		.width = 2880,
++		.height = 1800,
++		.refresh = 120000,
++	};
++	struct cg_output_metrics monitor_27 = {
++		.phys_width = 598,
++		.phys_height = 336,
++		.width = 1920,
++		.height = 1080,
++		.refresh = 60000,
++	};
++	assert(output_metrics_is_larger(&monitor_27, &laptop_hidpi));
++	assert(!output_metrics_is_larger(&laptop_hidpi, &monitor_27));
++
++	/* Same physical size: higher pixel area wins. */
++	struct cg_output_metrics monitor_27_4k = {
++		.phys_width = 598,
++		.phys_height = 336,
++		.width = 3840,
++		.height = 2160,
++		.refresh = 60000,
++	};
++	assert(output_metrics_is_larger(&monitor_27_4k, &monitor_27));
++	assert(!output_metrics_is_larger(&monitor_27, &monitor_27_4k));
++
++	/* Same physical size and resolution: higher refresh rate wins. */
++	struct cg_output_metrics monitor_27_4k_144 = {
++		.phys_width = 598,
++		.phys_height = 336,
++		.width = 3840,
++		.height = 2160,
++		.refresh = 144000,
++	};
++	assert(output_metrics_is_larger(&monitor_27_4k_144, &monitor_27_4k));
++	assert(!output_metrics_is_larger(&monitor_27_4k, &monitor_27_4k_144));
++
++	/* Identical outputs: not strictly larger (keeps active output stable). */
++	assert(!output_metrics_is_larger(&monitor_27_4k_144, &monitor_27_4k_144));
++
++	/* Missing physical dimensions (e.g. VM or broken EDID): falls back to pixels. */
++	struct cg_output_metrics unknown_4k = {
++		.phys_width = 0,
++		.phys_height = 0,
++		.width = 3840,
++		.height = 2160,
++		.refresh = 60000,
++	};
++	struct cg_output_metrics laptop_1080p = {
++		.phys_width = 344,
++		.phys_height = 194,
++		.width = 1920,
++		.height = 1080,
++		.refresh = 60000,
++	};
++	assert(output_metrics_is_larger(&unknown_4k, &laptop_1080p));
++	assert(!output_metrics_is_larger(&laptop_1080p, &unknown_4k));
++
++	puts("output_select_test: ok");
++	return 0;
++}
+-- 
+2.56.1
+
