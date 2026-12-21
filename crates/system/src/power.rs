@@ -48,11 +48,11 @@ pub enum Inhibit {
 impl Inhibit {
     fn spec(self) -> (&'static str, &'static str, &'static str, &'static str) {
         match self {
-            Inhibit::KeepAwake => ("idle:handle-lid-switch", "Mio", "Keep awake", "block"),
-            Inhibit::SleepDelay => ("sleep", "Mio", "Saving the playback position", "delay"),
+            Inhibit::KeepAwake => ("idle:handle-lid-switch", "Mio Towa", "Keep awake", "block"),
+            Inhibit::SleepDelay => ("sleep", "Mio Towa", "Saving the playback position", "delay"),
             Inhibit::Update => (
                 "shutdown:sleep:idle:handle-power-key:handle-suspend-key:handle-hibernate-key:handle-lid-switch",
-                "Mio",
+                "Mio Towa",
                 "Writing the update",
                 "block",
             ),

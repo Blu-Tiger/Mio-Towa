@@ -200,7 +200,7 @@ make_disk() {
     local name="$1" cmdline="$2" player_cmdline="$3" timeout="$4" hidden="${5:-0}" quiet="${6:-}" initrd="${7:-$INITRD}" prod_entry="" menu_start="set timeout=$4"
     local boot_args='boot=mio ro mio.slot=${slot} ${root_arg} ${slot_args}'
     if [ "$player_cmdline" = "mio.mode=player" ]; then
-        prod_entry="menuentry \"Mio\" {
+        prod_entry="menuentry \"Mio Towa\" {
     linux /k/\${k}/vmlinuz $boot_args $cmdline $quiet mio.mode=player mio.player=prod
     initrd /k/\${k}/initrd.img
 }"
@@ -260,11 +260,11 @@ export slot k slot_args root_arg
 $menu_start
 set default=0
 $prod_entry
-menuentry "Mio: player test (cage + video, self-test first, Esc exits)" {
+menuentry "Mio Towa: player test (cage + video, self-test first, Esc exits)" {
     linux /k/\${k}/vmlinuz $boot_args $cmdline systemd.journald.forward_to_console=1 $player_cmdline
     initrd /k/\${k}/initrd.img
 }
-menuentry "Mio: console only" {
+menuentry "Mio Towa: console only" {
     linux /k/\${k}/vmlinuz $boot_args $cmdline systemd.journald.forward_to_console=1
     initrd /k/\${k}/initrd.img
 }

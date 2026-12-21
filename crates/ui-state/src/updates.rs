@@ -484,7 +484,7 @@ pub fn card(input: &CardInput) -> Card {
         Card {
             look: CardLook::New,
             icon: "download",
-            title: format!("Mio {}", release.version),
+            title: format!("Mio Towa {}", release.version),
             sub: crate::fmt::dots([size_text(release.size), released_text(&release.published)]),
             headline: summary.headline,
             intro: summary.intro,
@@ -566,7 +566,7 @@ pub fn card(input: &CardInput) -> Card {
         (_, release) => Card {
             look: CardLook::Ok,
             icon: "circle-check",
-            title: "Mio is up to date".into(),
+            title: "Mio Towa is up to date".into(),
             sub: crate::fmt::dots([
                 input.running.to_owned(),
                 release
@@ -666,7 +666,7 @@ mod tests {
         r.notes
             .insert_str(0, "# Movie night\nGrab some popcorn.\n\n");
         let ready = card(&input(&Phase::Ready, Some(&r)));
-        assert_eq!(ready.title, "Mio 0.5.0");
+        assert_eq!(ready.title, "Mio Towa 0.5.0");
         assert_eq!(ready.headline, "Movie night");
         assert_eq!(ready.intro, "Grab some popcorn.");
         assert_eq!(ready.bullets, ["Speed menu", "SFTP shares", "Gamepad"]);
@@ -676,7 +676,7 @@ mod tests {
     fn the_card_follows_the_download() {
         let r = release();
         let found = card(&input(&Phase::Found, Some(&r)));
-        assert_eq!(found.title, "Mio 0.5.0");
+        assert_eq!(found.title, "Mio Towa 0.5.0");
         assert!(found.headline.is_empty());
         assert_eq!(found.sub, "412 MB, released 12 Nov 2026");
         assert_eq!(found.bullets, ["Speed menu", "SFTP shares", "Gamepad"]);
@@ -702,7 +702,7 @@ mod tests {
         let mut r = release();
         r.version = "0.4.2".into();
         let current = card(&input(&Phase::UpToDate, Some(&r)));
-        assert_eq!(current.title, "Mio is up to date");
+        assert_eq!(current.title, "Mio Towa is up to date");
         assert_eq!(current.sub, "0.4.2, released 12 Nov 2026");
         assert_eq!(current.main, "What's new");
         let failed = card(&input(&Phase::Failed("No connection".into()), None));

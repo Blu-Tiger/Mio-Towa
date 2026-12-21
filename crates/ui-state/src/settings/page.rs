@@ -1048,7 +1048,7 @@ impl SettingsState {
             },
             Item::StickSpace => PageRow {
                 icon: "usb",
-                title: "Mio stick".into(),
+                title: "Mio Towa stick".into(),
                 value: view
                     .system
                     .stick
@@ -1100,10 +1100,10 @@ impl SettingsState {
                     }
                 }
             }
-            Item::Version => row.value("info", "Mio", view.updates.running.clone()),
+            Item::Version => row.value("info", "Mio Towa", view.updates.running.clone()),
             Item::UpdateVersion => PageRow {
                 icon: "info",
-                title: "Mio version".into(),
+                title: "Mio Towa version".into(),
                 sub: view.updates.checked.clone(),
                 value: view.updates.running.clone(),
                 button: if view.updates.updatable {

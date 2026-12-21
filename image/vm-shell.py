@@ -27,7 +27,7 @@ EXTRA = os.path.join(REPO, "image", "mkosi.extra")
 DEV_OVERLAY = os.path.join(REPO, "image", "dev-overlay")
 WORK = os.environ.get("WORK", "/var/tmp/mio-build")
 DEFAULT_IMAGE = f"{WORK}/out/mio-{os.environ.get('VERSION', '0.0.0')}-test.img"
-ENTRIES = {"console": "console only", "player": "player test", "prod": "Mio"}
+ENTRIES = {"console": "console only", "player": "player test", "prod": "Mio Towa"}
 ANSI = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]|\x1b[()][0-9A-Za-z]|\r")
 
 
@@ -42,7 +42,7 @@ def kernel_cmdline(grub_cfg, entry):
     text = open(grub_cfg).read()
     for m in re.finditer(r'menuentry "([^"]*)" \{(.*?)\n\}', text, re.S):
         title = m.group(1).lower()
-        if title == "mio" if entry == "prod" else ENTRIES[entry].lower() in title:
+        if title == ENTRIES["prod"].lower() if entry == "prod" else ENTRIES[entry].lower() in title:
             line = re.search(r"^\s*linux\s+\S+\s+(.*)$", m.group(2), re.M).group(1)
             line = line.replace("${slot_args}", "").replace("${root_arg}", "").replace("${slot}", "a")
             return " ".join(a for a in line.split() if a != "mio.test=poweroff")

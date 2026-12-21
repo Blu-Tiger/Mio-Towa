@@ -384,7 +384,7 @@ mod tests {
         let header = page.update.unwrap();
         assert_eq!((header.main, header.notes), (Some(0), Some(1)));
         let rows = &page.groups[0].rows;
-        assert_eq!(rows[0].title, "Mio version");
+        assert_eq!(rows[0].title, "Mio Towa version");
         assert_eq!(rows[0].value, "0.4.2");
         assert_eq!(rows[0].button, "Check now");
         assert_eq!(rows[3].title, "Update channel");

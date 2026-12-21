@@ -325,7 +325,7 @@ pub struct SystemInfo {
 }
 
 pub const LICENCES: [(&str, &str); 11] = [
-    ("Mio", "GPL-3.0"),
+    ("Mio Towa (fork of Mio)", "GPL-3.0"),
     ("Slint", "GPL-3.0"),
     ("mpv and libmpv", "GPL-2.0 or later"),
     ("FFmpeg", "GPL-2.0 or later"),
