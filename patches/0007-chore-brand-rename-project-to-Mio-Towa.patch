@@ -1,0 +1,368 @@
+From 8482577e219195a923c98d5e613d6fad6b00286d Mon Sep 17 00:00:00 2001
+From: Blu-Tiger <65156144+Blu-Tiger@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:04:14 +0100
+Subject: [PATCH 7/7] chore(brand): rename project to Mio Towa
+
+---
+ README.md                                     | 68 ++++++++-----------
+ crates/system/src/power.rs                    |  6 +-
+ crates/ui-state/src/settings.rs               |  2 +-
+ crates/ui-state/src/settings/items.rs         |  2 +-
+ crates/ui-state/src/settings/page.rs          |  6 +-
+ crates/ui-state/src/updates.rs                | 10 +--
+ crates/ui-view/ui/app.slint                   |  2 +-
+ crates/ui-view/ui/onboarding/welcome.slint    |  2 +-
+ .../ui-view/ui/overlays/quick-settings.slint  |  2 +-
+ crates/ui-view/ui/shell/rail.slint            |  2 +-
+ image/build.sh                                |  6 +-
+ .../share/plymouth/themes/mio/mio.plymouth    |  4 +-
+ image/vm-shell.py                             |  4 +-
+ 13 files changed, 51 insertions(+), 65 deletions(-)
+
+diff --git a/README.md b/README.md
+index e0d6479..057253c 100644
+--- a/README.md
++++ b/README.md
+@@ -1,25 +1,25 @@
+ <div align="center">
+-  <img src="docs/images/logo.png" width="96" alt="Mio logo">
+-  <h1>Mio</h1>
+-  A portable OS Anime Player <br>
+-  Plug your USB to your computer and watch Anime in seconds!
+-  <br><br>
+-  <a href="https://github.com/heyngra/Mio/releases/latest"><img src="https://img.shields.io/github/v/release/heyngra/Mio?label=release" alt="Latest release"></a>
+-  <a href="https://github.com/heyngra/Mio/releases"><img src="https://img.shields.io/github/downloads/heyngra/Mio/total" alt="Downloads"></a>
+-  <a href="https://github.com/heyngra/Mio/commits/master"><img src="https://img.shields.io/github/last-commit/heyngra/Mio" alt="Last commit"></a>
+-  <a href="LICENSE"><img src="https://img.shields.io/github/license/heyngra/Mio" alt="License: GPL-3.0"></a>
+-  <a href="https://github.com/heyngra/Mio/stargazers"><img src="https://img.shields.io/github/stars/heyngra/Mio" alt="Stars"></a>
+-  <br><br>
+-  <img src="docs/images/home.webp" alt="Mio's home screen">
++  <img src="docs/images/logo.png" width="96" alt="Mio Towa logo">
++  <h1>Mio Towa</h1>
++  A cross-PC persistence fork of <a href="https://github.com/heyngra/Mio">Mio</a> — portable OS Anime Player<br>
++  Plug your USB into any computer and pick up right where you left off!
+ </div>
+ 
++> [!NOTE]
++> **Slowly maintained port:** Mio Towa is a personal, slowly maintained fork/port of upstream [Mio](https://github.com/heyngra/Mio). Upstream changes are pulled in occasionally on a best-effort basis, so releases may lag behind upstream Mio. All fork modifications are kept as separate patches in [`patches/`](patches/) (`sh patches/apply.sh`) if you want to rebase onto a newer upstream commit yourself.
++
+ ## About
+ 
+-Mio is an anime player wrapped in a precisely prepared Linux distribution, so it takes the most performance of your hardware that you can get. Weighing a bit over 500 MB on the stick, it is a light-weight option to watch anime without any distractions or slow-downs.
++**Mio Towa** is a cross-PC persistence fork of [Mio](https://github.com/heyngra/Mio) (GPL-3.0), an anime player wrapped in a lightweight live-boot Linux distribution. While upstream Mio isolates saved data per PC by hardware ID, Mio Towa shares a single portable profile across every PC you boot the stick on.
+ 
+-Based entirely around the *live-boot* concept, you only need the USB plugged in to boot to the system and when you want to modify your saved data.
++### What's different in Mio Towa
++- **Cross-PC persistence:** All saved data (watch history, settings, accounts, Wi-Fi/NAS credentials, and library folders) uses a single portable encrypted profile on the USB stick (`machines/portable` + `credentials/portable`) with automatic migration from existing per-PC Mio profiles.
++- **Cross-PC Bluetooth (optional, default off):** Opt-in setting under *Sound → Bluetooth* and *Input & gamepad → Bluetooth input* that shares a deterministic spoofed adapter MAC and pairing keys across PCs so paired headphones and controllers auto-connect everywhere.
++- **Automatic largest-screen selection:** On multi-monitor PCs, Cage automatically selects the largest connected display (by physical size, then resolution, then refresh rate) and handles hotplug/unplug seamlessly.
++- **Broader hardware & Ventoy compatibility:** Improved Ventoy NTFS/filesystem mounting (`ntfs3` + `ntfs-3g` fallback) and NVIDIA Vulkan (`mesa-vulkan-drivers`) with automatic software renderer fallback.
++- **Patch stack for easy upstream syncing:** Customizations are maintained as separate patches in [`patches/`](patches/) with `patches/apply.sh`.
+ 
+-Separate encrypted profiles between devices make Mio a good option to hop on between different devices, or to take with you to, for example, a friend! 
++> Based on upstream [Mio](https://github.com/heyngra/Mio) (GPL-3.0-only). Original copyright and notices are preserved; see [LICENSE](LICENSE).
+ 
+ <table>
+   <tr>
+@@ -33,52 +33,38 @@ Separate encrypted profiles between devices make Mio a good option to hop on bet
+ 
+ ## Features
+ 
+-- **Files from the machine you boot**: Mio finds the drives inside the computer and mounts them read-only.
+-- **Network shares**: Mio supports SMB, NFS, FTP, WebDAV and SFTP.
++- **Files from the machine you boot**: Mio Towa finds the drives inside the computer and mounts them read-only.
++- **Network shares**: Mio Towa supports SMB, NFS, FTP, WebDAV and SFTP.
+ - **Torrent streaming**: episodes play while they download, straight into RAM. Nothing is written to any disk, and it's gone when you shut down.
+-- **Extension system**: Mio comes with no pre-installed sources (except your local files), but it's capabilities can be further increased with community made extensions.
+-- **AniList and MyAnimeList**: Mio offers synchronization with AniList and MyAnimeList, both library and watch state wise.
++- **Extension system**: Mio Towa comes with no pre-installed sources (except your local files), but its capabilities can be further increased with community made extensions.
++- **AniList and MyAnimeList**: Mio Towa offers synchronization with AniList and MyAnimeList, both library and watch state wise.
+ - **Player**: A lightweight player that supports subtitle styling, audio and subtitle language picks, skips opening and ending (via AniSkip or chapters), episode picker, and a sleep timer to name a few.
+ - **Touch, and gamepad support**
+-- **Bluetooth device support** - including auto-correction of delay for Bluetooth headphones
++- **Bluetooth device support** - including auto-correction of delay for Bluetooth headphones and optional Cross-PC Bluetooth pairing sync.
+ - **Sound and network**: Bluetooth headphones and speakers, Wi-Fi, and WireGuard.
+ 
+ ## Installation
+ 
+-To install Mio you'll need a USB stick of 2 GB or more and an x86-64 PC or laptop with UEFI.
++To install Mio Towa you'll need a USB stick of 2 GB or more and an x86-64 PC or laptop with UEFI.
+ 
+-1. Download Mio Flasher for your system from the [latest release](https://github.com/heyngra/Mio/releases/latest): `mio-flasher-windows-x86_64.exe`, `mio-flasher-linux-x86_64` or `mio-flasher-macos-universal.zip`.
+-2. Run it, pick the stick, and flash. It downloads the newest image itself and checks its signature before writing anything.
++1. Download the latest Mio Towa `.img.xz` image from Releases (or build it yourself with `image/build.sh`).
++2. Write it to a USB stick with [Rufus](https://rufus.ie) (DD image mode), [balenaEtcher](https://etcher.balena.io), `dd`, or drop the `.img` directly onto a Ventoy USB stick (exFAT, NTFS, FAT32, ext4, XFS, UDF, or Btrfs).
+ 3. Restart the computer with the stick plugged in and pick it in the boot menu (usually F12, F10, F9 or Esc right after power on).
+ 
+-Flashing again with Mio Flasher keeps your saved data.
+-
+-<details>
+-<summary>Without Mio Flasher</summary>
+-
+-Download `mio-<version>.img.xz` from the [latest release](https://github.com/heyngra/Mio/releases/latest) and write it with [Rufus](https://rufus.ie) (DD image mode), [balenaEtcher](https://etcher.balena.io) or `dd`. The first boot sets up the rest of the stick.
+-
+-If your flasher of choice doesn't support auto decompression, you might need to do so manually. Refer to your installed software of choice for more guidance on decompressing `.xz` files.
+-
+-</details>
+-
+ ## Development
+ 
+-Mio is written in Rust. The UI is [Slint](https://slint.dev), playback is [libmpv](https://mpv.io), torrents are [librqbit](https://github.com/ikatson/rqbit), and the system is Debian 13 built with [mkosi](https://github.com/systemd/mkosi), running a fork of the [cage](https://github.com/cage-kiosk/cage) Wayland kiosk.
++Mio Towa is written in Rust. The UI is [Slint](https://slint.dev), playback is [libmpv](https://mpv.io), torrents are [librqbit](https://github.com/ikatson/rqbit), and the system is Debian 13 built with [mkosi](https://github.com/systemd/mkosi), running a fork of the [cage](https://github.com/cage-kiosk/cage) Wayland kiosk.
+ 
+ See [CONTRIBUTING.md](CONTRIBUTING.md) to build it and run it in a VM.
+ 
+-Some ideas come from [Shiru](https://github.com/RockinChaos/Shiru) and Hayase. BitLocker support uses a patched [dislocker](https://github.com/Aorimn/dislocker).
+-
+-## I am a casual user, not a programmer and I found a bug/I have a suggestion! What should I do????
+-If you want to contribute to the greater society (hi!), then please open up an issue with your GitHub account. It would be amazing if you have any logs/reproduction steps, but anything matters. Any ideas on what to implement would also be nice.
++Mio Towa is forked from [Mio](https://github.com/heyngra/Mio). Some ideas come from [Shiru](https://github.com/RockinChaos/Shiru) and Hayase. BitLocker support uses a patched [dislocker](https://github.com/Aorimn/dislocker).
+ 
+ ## Disclaimer
+ 
+ > [!IMPORTANT]
+-> Mio is a player. It does not host, ship or link to any media, and it comes with no torrent sources. What you play, and where it comes from, is up to you. Do NOT use Mio in order to break laws in your country of residence.
++> Mio Towa is a player. It does not host, ship or link to any media, and it comes with no torrent sources. What you play, and where it comes from, is up to you. Do NOT use Mio Towa in order to break laws in your country of residence.
+ 
+-Mio is not affiliated with AniList, MyAnimeList, AniSkip or any of the projects listed above.
++Mio Towa is not affiliated with AniList, MyAnimeList, AniSkip or any of the projects listed above.
+ 
+ ## License
+ 
+diff --git a/crates/system/src/power.rs b/crates/system/src/power.rs
+index c4cddb8..7507635 100644
+--- a/crates/system/src/power.rs
++++ b/crates/system/src/power.rs
+@@ -48,11 +48,11 @@ pub enum Inhibit {
+ impl Inhibit {
+     fn spec(self) -> (&'static str, &'static str, &'static str, &'static str) {
+         match self {
+-            Inhibit::KeepAwake => ("idle:handle-lid-switch", "Mio", "Keep awake", "block"),
+-            Inhibit::SleepDelay => ("sleep", "Mio", "Saving the playback position", "delay"),
++            Inhibit::KeepAwake => ("idle:handle-lid-switch", "Mio Towa", "Keep awake", "block"),
++            Inhibit::SleepDelay => ("sleep", "Mio Towa", "Saving the playback position", "delay"),
+             Inhibit::Update => (
+                 "shutdown:sleep:idle:handle-power-key:handle-suspend-key:handle-hibernate-key:handle-lid-switch",
+-                "Mio",
++                "Mio Towa",
+                 "Writing the update",
+                 "block",
+             ),
+diff --git a/crates/ui-state/src/settings.rs b/crates/ui-state/src/settings.rs
+index 75e7cf4..8c1d5d6 100644
+--- a/crates/ui-state/src/settings.rs
++++ b/crates/ui-state/src/settings.rs
+@@ -384,7 +384,7 @@ mod tests {
+         let header = page.update.unwrap();
+         assert_eq!((header.main, header.notes), (Some(0), Some(1)));
+         let rows = &page.groups[0].rows;
+-        assert_eq!(rows[0].title, "Mio version");
++        assert_eq!(rows[0].title, "Mio Towa version");
+         assert_eq!(rows[0].value, "0.4.2");
+         assert_eq!(rows[0].button, "Check now");
+         assert_eq!(rows[3].title, "Update channel");
+diff --git a/crates/ui-state/src/settings/items.rs b/crates/ui-state/src/settings/items.rs
+index b13cd6a..ee05534 100644
+--- a/crates/ui-state/src/settings/items.rs
++++ b/crates/ui-state/src/settings/items.rs
+@@ -325,7 +325,7 @@ pub struct SystemInfo {
+ }
+ 
+ pub const LICENCES: [(&str, &str); 11] = [
+-    ("Mio", "GPL-3.0"),
++    ("Mio Towa (fork of Mio)", "GPL-3.0"),
+     ("Slint", "GPL-3.0"),
+     ("mpv and libmpv", "GPL-2.0 or later"),
+     ("FFmpeg", "GPL-2.0 or later"),
+diff --git a/crates/ui-state/src/settings/page.rs b/crates/ui-state/src/settings/page.rs
+index 1092d7e..5088969 100644
+--- a/crates/ui-state/src/settings/page.rs
++++ b/crates/ui-state/src/settings/page.rs
+@@ -1048,7 +1048,7 @@ impl SettingsState {
+             },
+             Item::StickSpace => PageRow {
+                 icon: "usb",
+-                title: "Mio stick".into(),
++                title: "Mio Towa stick".into(),
+                 value: view
+                     .system
+                     .stick
+@@ -1100,10 +1100,10 @@ impl SettingsState {
+                     }
+                 }
+             }
+-            Item::Version => row.value("info", "Mio", view.updates.running.clone()),
++            Item::Version => row.value("info", "Mio Towa", view.updates.running.clone()),
+             Item::UpdateVersion => PageRow {
+                 icon: "info",
+-                title: "Mio version".into(),
++                title: "Mio Towa version".into(),
+                 sub: view.updates.checked.clone(),
+                 value: view.updates.running.clone(),
+                 button: if view.updates.updatable {
+diff --git a/crates/ui-state/src/updates.rs b/crates/ui-state/src/updates.rs
+index 4aae840..4e9765b 100644
+--- a/crates/ui-state/src/updates.rs
++++ b/crates/ui-state/src/updates.rs
+@@ -484,7 +484,7 @@ pub fn card(input: &CardInput) -> Card {
+         Card {
+             look: CardLook::New,
+             icon: "download",
+-            title: format!("Mio {}", release.version),
++            title: format!("Mio Towa {}", release.version),
+             sub: crate::fmt::dots([size_text(release.size), released_text(&release.published)]),
+             headline: summary.headline,
+             intro: summary.intro,
+@@ -566,7 +566,7 @@ pub fn card(input: &CardInput) -> Card {
+         (_, release) => Card {
+             look: CardLook::Ok,
+             icon: "circle-check",
+-            title: "Mio is up to date".into(),
++            title: "Mio Towa is up to date".into(),
+             sub: crate::fmt::dots([
+                 input.running.to_owned(),
+                 release
+@@ -666,7 +666,7 @@ mod tests {
+         r.notes
+             .insert_str(0, "# Movie night\nGrab some popcorn.\n\n");
+         let ready = card(&input(&Phase::Ready, Some(&r)));
+-        assert_eq!(ready.title, "Mio 0.5.0");
++        assert_eq!(ready.title, "Mio Towa 0.5.0");
+         assert_eq!(ready.headline, "Movie night");
+         assert_eq!(ready.intro, "Grab some popcorn.");
+         assert_eq!(ready.bullets, ["Speed menu", "SFTP shares", "Gamepad"]);
+@@ -676,7 +676,7 @@ mod tests {
+     fn the_card_follows_the_download() {
+         let r = release();
+         let found = card(&input(&Phase::Found, Some(&r)));
+-        assert_eq!(found.title, "Mio 0.5.0");
++        assert_eq!(found.title, "Mio Towa 0.5.0");
+         assert!(found.headline.is_empty());
+         assert_eq!(found.sub, "412 MB, released 12 Nov 2026");
+         assert_eq!(found.bullets, ["Speed menu", "SFTP shares", "Gamepad"]);
+@@ -702,7 +702,7 @@ mod tests {
+         let mut r = release();
+         r.version = "0.4.2".into();
+         let current = card(&input(&Phase::UpToDate, Some(&r)));
+-        assert_eq!(current.title, "Mio is up to date");
++        assert_eq!(current.title, "Mio Towa is up to date");
+         assert_eq!(current.sub, "0.4.2, released 12 Nov 2026");
+         assert_eq!(current.main, "What's new");
+         let failed = card(&input(&Phase::Failed("No connection".into()), None));
+diff --git a/crates/ui-view/ui/app.slint b/crates/ui-view/ui/app.slint
+index 2fda877..2b5dba8 100644
+--- a/crates/ui-view/ui/app.slint
++++ b/crates/ui-view/ui/app.slint
+@@ -58,7 +58,7 @@ import { ControllerHints } from "components/controller-hints.slint";
+ export { ScreenView, RailItem, OverlayKind, RowData, Palette, Theme, Icons, ToastData, ModalData, StatusData, Focus, Player, Browse, Seg, StepData, OptionData, SwitchData, CardData, ShelfData, HeroData, FilterItem, Settings, SettingsPageKind, Onboarding, LibraryRowData, Choice, TimezoneMap, MapDot, CardMenu, MenuItem, LibraryMenu, FixMatch, MatchRow, Picker, StatusFacet, FacetChip, ListMenu, EditSheet, EditTab, Overlay, TileData, SettingsRowData, SettingsGroupData, SettingsSliders, SettingsSwatches, SubtitleLook, AccountData, UpdateCard, Notes, NoteBlock, NoteBlockKind, HistoryData, TorrentFileData, SleepRow, Pad, PadHint, PadGlyph, HostLine, PadShape, PadMark, PadCallout }
+ 
+ export component AppWindow inherits Window {
+-    title: "Mio";
++    title: "Mio Towa";
+     default-font-family: Theme.font-family;
+     default-font-size: Theme.font;
+     preferred-width: 1280px;
+diff --git a/crates/ui-view/ui/onboarding/welcome.slint b/crates/ui-view/ui/onboarding/welcome.slint
+index a2ace4d..5a1ba55 100644
+--- a/crates/ui-view/ui/onboarding/welcome.slint
++++ b/crates/ui-view/ui/onboarding/welcome.slint
+@@ -35,7 +35,7 @@ export component WelcomeStep inherits Rectangle {
+                 height: root.compact ? 20px : 36px;
+             }
+             Text {
+-                text: @tr("Welcome to Mio");
++                text: @tr("Welcome to Mio Towa");
+                 color: Theme.text;
+                 font-size: root.compact ? 36px : 44px;
+                 font-weight: 700;
+diff --git a/crates/ui-view/ui/overlays/quick-settings.slint b/crates/ui-view/ui/overlays/quick-settings.slint
+index 38c2071..18914f8 100644
+--- a/crates/ui-view/ui/overlays/quick-settings.slint
++++ b/crates/ui-view/ui/overlays/quick-settings.slint
+@@ -315,7 +315,7 @@ export component QuickSettings inherits DialogCard {
+             y: 15.75px;
+             width: 218.9px;
+             height: 21.6px;
+-            text: "Mio stick";
++            text: "Mio Towa stick";
+             color: Theme.text;
+             font-size: Theme.font;
+             font-weight: 700;
+diff --git a/crates/ui-view/ui/shell/rail.slint b/crates/ui-view/ui/shell/rail.slint
+index 935e821..f2bfd86 100644
+--- a/crates/ui-view/ui/shell/rail.slint
++++ b/crates/ui-view/ui/shell/rail.slint
+@@ -106,7 +106,7 @@ export component Rail inherits Rectangle {
+                 y: 0px;
+                 TouchArea {
+                     accessible-role: button;
+-                    accessible-label: "Mio";
++                    accessible-label: "Mio Towa";
+                     clicked => {
+                         root.navigate(RailItem.home);
+                     }
+diff --git a/image/build.sh b/image/build.sh
+index 4d0f43c..9e67be7 100755
+--- a/image/build.sh
++++ b/image/build.sh
+@@ -200,7 +200,7 @@ make_disk() {
+     local name="$1" cmdline="$2" player_cmdline="$3" timeout="$4" hidden="${5:-0}" quiet="${6:-}" initrd="${7:-$INITRD}" prod_entry="" menu_start="set timeout=$4"
+     local boot_args='boot=mio ro mio.slot=${slot} ${root_arg} ${slot_args}'
+     if [ "$player_cmdline" = "mio.mode=player" ]; then
+-        prod_entry="menuentry \"Mio\" {
++        prod_entry="menuentry \"Mio Towa\" {
+     linux /k/\${k}/vmlinuz $boot_args $cmdline $quiet mio.mode=player mio.player=prod
+     initrd /k/\${k}/initrd.img
+ }"
+@@ -260,11 +260,11 @@ export slot k slot_args root_arg
+ $menu_start
+ set default=0
+ $prod_entry
+-menuentry "Mio: player test (cage + video, self-test first, Esc exits)" {
++menuentry "Mio Towa: player test (cage + video, self-test first, Esc exits)" {
+     linux /k/\${k}/vmlinuz $boot_args $cmdline systemd.journald.forward_to_console=1 $player_cmdline
+     initrd /k/\${k}/initrd.img
+ }
+-menuentry "Mio: console only" {
++menuentry "Mio Towa: console only" {
+     linux /k/\${k}/vmlinuz $boot_args $cmdline systemd.journald.forward_to_console=1
+     initrd /k/\${k}/initrd.img
+ }
+diff --git a/image/mkosi.extra/usr/share/plymouth/themes/mio/mio.plymouth b/image/mkosi.extra/usr/share/plymouth/themes/mio/mio.plymouth
+index ce5ed4f..6c626d5 100644
+--- a/image/mkosi.extra/usr/share/plymouth/themes/mio/mio.plymouth
++++ b/image/mkosi.extra/usr/share/plymouth/themes/mio/mio.plymouth
+@@ -1,6 +1,6 @@
+ [Plymouth Theme]
+-Name=Mio
+-Description=The Mio logo on black with a thin progress bar. No text, no spinner.
++Name=Mio Towa
++Description=The Mio Towa logo on black with a thin progress bar. No text, no spinner.
+ ModuleName=script
+ 
+ [script]
+diff --git a/image/vm-shell.py b/image/vm-shell.py
+index 1472238..0ac0f55 100755
+--- a/image/vm-shell.py
++++ b/image/vm-shell.py
+@@ -27,7 +27,7 @@ EXTRA = os.path.join(REPO, "image", "mkosi.extra")
+ DEV_OVERLAY = os.path.join(REPO, "image", "dev-overlay")
+ WORK = os.environ.get("WORK", "/var/tmp/mio-build")
+ DEFAULT_IMAGE = f"{WORK}/out/mio-{os.environ.get('VERSION', '0.0.0')}-test.img"
+-ENTRIES = {"console": "console only", "player": "player test", "prod": "Mio"}
++ENTRIES = {"console": "console only", "player": "player test", "prod": "Mio Towa"}
+ ANSI = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]|\x1b[()][0-9A-Za-z]|\r")
+ 
+ 
+@@ -42,7 +42,7 @@ def kernel_cmdline(grub_cfg, entry):
+     text = open(grub_cfg).read()
+     for m in re.finditer(r'menuentry "([^"]*)" \{(.*?)\n\}', text, re.S):
+         title = m.group(1).lower()
+-        if title == "mio" if entry == "prod" else ENTRIES[entry].lower() in title:
++        if title == ENTRIES["prod"].lower() if entry == "prod" else ENTRIES[entry].lower() in title:
+             line = re.search(r"^\s*linux\s+\S+\s+(.*)$", m.group(2), re.M).group(1)
+             line = line.replace("${slot_args}", "").replace("${root_arg}", "").replace("${slot}", "a")
+             return " ".join(a for a in line.split() if a != "mio.test=poweroff")
+-- 
+2.56.1
+

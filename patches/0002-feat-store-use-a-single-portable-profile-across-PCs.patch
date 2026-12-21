@@ -1,0 +1,273 @@
+From 7a0d6332debff3e30270f9e347353d060613b63f Mon Sep 17 00:00:00 2001
+From: Blu-Tiger <65156144+Blu-Tiger@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:04:14 +0100
+Subject: [PATCH 2/7] feat(store): use a single portable profile across PCs
+
+---
+ crates/mio/src/main.rs    | 71 ++++++++++++++--------------
+ crates/store/src/crypt.rs | 11 +++++
+ crates/store/src/file.rs  | 99 +++++++++++++++++++++++++++++++++++++++
+ crates/store/src/lib.rs   |  4 +-
+ 4 files changed, 146 insertions(+), 39 deletions(-)
+
+diff --git a/crates/mio/src/main.rs b/crates/mio/src/main.rs
+index ed1ba72..ed54117 100644
+--- a/crates/mio/src/main.rs
++++ b/crates/mio/src/main.rs
+@@ -11,7 +11,10 @@ use std::sync::atomic::Ordering;
+ 
+ use mio_player::PlayerConfig;
+ use mio_store::machine_id::{legacy_machine_id, machine_id, read_hardware_ids};
+-use mio_store::{CommonCache, FileStore, MemoryStore, Store, derive, load_or_create_salt, rekey};
++use mio_store::{
++    CommonCache, FileStore, MemoryStore, Store, derive, has_saved_profile, load_or_create_salt,
++    portable, rekey_profile,
++};
+ use mio_system::stick::Stick;
+ use mio_ui::{DataState, Deps};
+ 
+@@ -68,46 +71,45 @@ fn open_stick_store(mount: &Path) -> Opened {
+         return ram(DataState::NoRoom);
+     };
+     let root = mount.join("mio");
+-    let ids = read_hardware_ids();
+-    let machine = machine_id(&ids);
+     let mut common = None;
+     let opened = (|| -> anyhow::Result<FileStore> {
+         let salt = load_or_create_salt(&root.join("install-salt"))?;
+         common = Some(CommonCache::new(&root.join(SHARED_DATA), &salt));
+         stick.id = Some(salt.to_vec());
+-        if machine.is_none() {
+-            eprintln!(
+-                "mio: this machine has no usable hardware ID, so its data is not bound to it"
+-            );
+-        }
+-        let keys = derive(machine.as_ref(), &salt);
++        let keys = portable(&salt);
+         let machines = root.join("machines");
++        let credentials_root = root.join("credentials");
+         let dir = machines.join(&keys.dir_name);
+-        let credentials = root.join("credentials").join(&keys.dir_name);
+-        let legacy_profile = legacy_machine_id(&ids).and_then(|legacy| {
+-            let old = derive(Some(&legacy), &salt);
+-            let old_dir = machines.join(&old.dir_name);
+-            (old_dir != dir && old_dir.is_dir()).then_some((old_dir, old))
+-        });
+-        if let Some((old_dir, old)) = &legacy_profile
+-            && !dir.exists()
+-            && !credentials.exists()
+-        {
+-            match rekey(old_dir, old, &dir, &keys) {
+-                Ok(()) => eprintln!("mio: moved this machine's data to its new folder"),
+-                Err(e) => {
+-                    eprintln!("mio: cannot move this machine's data, so it stays as it was: {e:#}");
+-                    return FileStore::open(old_dir, old);
++        let credentials = credentials_root.join(&keys.dir_name);
++
++        if !has_saved_profile(&dir, &keys) {
++            let ids = read_hardware_ids();
++            let machine = machine_id(&ids);
++            let candidates = [
++                machine.as_ref().map(|m| derive(Some(m), &salt)),
++                legacy_machine_id(&ids).map(|m| derive(Some(&m), &salt)),
++                Some(derive(None, &salt)),
++            ];
++            for old in candidates.into_iter().flatten() {
++                let old_dir = machines.join(&old.dir_name);
++                if old_dir == dir || !has_saved_profile(&old_dir, &old) {
++                    continue;
++                }
++                let old_cred = credentials_root.join(&old.dir_name);
++                match rekey_profile(&old_dir, &old_cred, &old, &dir, &credentials, &keys) {
++                    Ok(()) => {
++                        eprintln!(
++                            "mio: migrated this machine's profile to the cross-PC portable profile"
++                        );
++                        break;
++                    }
++                    Err(e) => {
++                        eprintln!("mio: cannot migrate the existing profile to portable: {e:#}");
++                    }
+                 }
+             }
+         }
+-        let store = FileStore::open_profile(&dir, &keys, credentials)?;
+-        if let Some((old_dir, old)) = legacy_profile
+-            && let Err(e) = FileStore::retire_legacy_credentials(&old_dir, &old)
+-        {
+-            eprintln!("mio: cannot retire the old profile's credentials: {e:#}");
+-        }
+-        Ok(store)
++        FileStore::open_profile(&dir, &keys, credentials)
+     })();
+     match opened {
+         Ok(store) => {
+@@ -116,12 +118,7 @@ fn open_stick_store(mount: &Path) -> Opened {
+                 store.share_with(common);
+             }
+             store.set_on_detach(mio_ui::refresh);
+-            (
+-                Arc::new(store),
+-                DataState::Stick,
+-                Some(stick),
+-                machine.is_none(),
+-            )
++            (Arc::new(store), DataState::Stick, Some(stick), false)
+         }
+         Err(e) if !stick.is_present() => {
+             eprintln!("mio: the stick is gone, so nothing is saved: {e:#}");
+diff --git a/crates/store/src/crypt.rs b/crates/store/src/crypt.rs
+index a9b37f1..dcae16a 100644
+--- a/crates/store/src/crypt.rs
++++ b/crates/store/src/crypt.rs
+@@ -36,6 +36,17 @@ impl std::fmt::Debug for DeviceKeys {
+     }
+ }
+ 
++pub fn portable(salt: &Salt) -> DeviceKeys {
++    let mut key = [0u8; 32];
++    Hkdf::<Sha256>::new(Some(salt), b"mio portable")
++        .expand(b"mio store key", &mut key)
++        .expect("32 bytes fit");
++    DeviceKeys {
++        dir_name: "portable".into(),
++        key,
++    }
++}
++
+ pub fn derive(machine: Option<&MachineId>, salt: &Salt) -> DeviceKeys {
+     let Some(machine) = machine else {
+         let mut key = [0u8; 32];
+diff --git a/crates/store/src/file.rs b/crates/store/src/file.rs
+index e226529..3bf90bf 100644
+--- a/crates/store/src/file.rs
++++ b/crates/store/src/file.rs
+@@ -821,6 +821,58 @@ pub fn rekey(from: &Path, old: &DeviceKeys, to: &Path, new: &DeviceKeys) -> Resu
+     Ok(())
+ }
+ 
++pub fn has_saved_profile(dir: &Path, keys: &DeviceKeys) -> bool {
++    #[derive(Deserialize)]
++    struct ProfileProbe {
++        #[serde(default)]
++        settings: HashMap<String, serde::de::IgnoredAny>,
++        #[serde(default)]
++        watch: Vec<serde::de::IgnoredAny>,
++        #[serde(default)]
++        folders: Vec<serde::de::IgnoredAny>,
++    }
++
++    let Ok(bytes) = fs::read(dir.join(SEALED_FILE)) else {
++        return false;
++    };
++    let Ok(plain) = crypt::open(&keys.key, &bytes) else {
++        return false;
++    };
++    let Ok(probe) = serde_json::from_slice::<ProfileProbe>(&plain) else {
++        return false;
++    };
++    probe.settings.contains_key("onboarded") || !probe.watch.is_empty() || !probe.folders.is_empty()
++}
++
++pub fn rekey_profile(
++    from_dir: &Path,
++    from_cred: &Path,
++    old: &DeviceKeys,
++    to_dir: &Path,
++    to_cred: &Path,
++    new: &DeviceKeys,
++) -> Result<()> {
++    if to_dir.exists() {
++        fs::remove_dir_all(to_dir)
++            .with_context(|| format!("clearing empty profile at {}", to_dir.display()))?;
++    }
++    rekey(from_dir, old, to_dir, new)?;
++    match fs::read(from_cred) {
++        Ok(bytes) => {
++            let plain = crypt::open(&old.key, &bytes).context("decrypting profile credentials")?;
++            if let Some(parent) = to_cred.parent() {
++                fs::create_dir_all(parent)?;
++            }
++            crypt::write_atomic(to_cred, &crypt::seal(&new.key, &plain)?)?;
++        }
++        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
++        Err(e) => {
++            return Err(e).with_context(|| format!("reading {}", from_cred.display()));
++        }
++    }
++    Ok(())
++}
++
+ pub fn out_of_space(error: &anyhow::Error) -> bool {
+     error.chain().any(|cause| {
+         cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
+@@ -1881,4 +1933,51 @@ mod tests {
+             777.0
+         );
+     }
++
++    #[test]
++    fn rekey_profile_migrates_store_and_credentials_even_over_an_empty_target() {
++        let dir = TempDir::new("portable-migrate");
++        let salt = [11u8; 32];
++        let pc_a = crypt::derive(
++            Some(&MachineId {
++                digest: [2u8; 32],
++                sources: vec!["product_uuid"],
++            }),
++            &salt,
++        );
++        let portable = crypt::portable(&salt);
++
++        let old_dir = dir.0.join("machines").join(&pc_a.dir_name);
++        let old_cred = dir.0.join("credentials").join(&pc_a.dir_name);
++        let new_dir = dir.0.join("machines").join(&portable.dir_name);
++        let new_cred = dir.0.join("credentials").join(&portable.dir_name);
++
++        {
++            let store = FileStore::open_profile(&old_dir, &pc_a, old_cred.clone()).unwrap();
++            store.set_setting("onboarded", "1").unwrap();
++            store.set_setting("theme", "dusk").unwrap();
++            store
++                .set_setting("accounts", "{\"al\":\"secret\"}")
++                .unwrap();
++            store.flush().unwrap();
++        }
++        {
++            let empty = FileStore::open_profile(&new_dir, &portable, new_cred.clone()).unwrap();
++            empty.set_setting("onboarding_step", "welcome").unwrap();
++            empty.flush().unwrap();
++        }
++        assert!(!has_saved_profile(&new_dir, &portable));
++        assert!(has_saved_profile(&old_dir, &pc_a));
++
++        rekey_profile(&old_dir, &old_cred, &pc_a, &new_dir, &new_cred, &portable).unwrap();
++        assert!(has_saved_profile(&new_dir, &portable));
++
++        let reopened = FileStore::open_profile(&new_dir, &portable, new_cred).unwrap();
++        assert_eq!(reopened.setting("onboarded").unwrap().as_deref(), Some("1"));
++        assert_eq!(reopened.setting("theme").unwrap().as_deref(), Some("dusk"));
++        assert_eq!(
++            reopened.setting("accounts").unwrap().as_deref(),
++            Some("{\"al\":\"secret\"}")
++        );
++    }
+ }
+diff --git a/crates/store/src/lib.rs b/crates/store/src/lib.rs
+index c5a7485..2a98341 100644
+--- a/crates/store/src/lib.rs
++++ b/crates/store/src/lib.rs
+@@ -16,8 +16,8 @@ use mio_core::media::MediaKey;
+ 
+ pub use bt_shared::{SharedBluetooth, SharedBluetoothData, format_shared_mac, shared_mac};
+ pub use common::CommonCache;
+-pub use crypt::{DeviceKeys, Salt, derive, load_or_create_salt};
+-pub use file::{FileStore, out_of_space, rekey};
++pub use crypt::{DeviceKeys, Salt, derive, load_or_create_salt, portable};
++pub use file::{FileStore, has_saved_profile, out_of_space, rekey, rekey_profile};
+ pub use json::{load_json, save_json};
+ pub use keys::AliasStore;
+ pub use memory::MemoryStore;
+-- 
+2.56.1
+

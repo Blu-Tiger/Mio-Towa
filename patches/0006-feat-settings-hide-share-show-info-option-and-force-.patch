@@ -1,0 +1,119 @@
+From f8772616403e2dc19ebf1420b9c9c0a820bcf274 Mon Sep 17 00:00:00 2001
+From: Blu-Tiger <65156144+Blu-Tiger@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:04:14 +0100
+Subject: [PATCH 6/7] feat(settings): hide share show info option and force off
+
+---
+ crates/ui-state/src/prefs.rs         |  2 +-
+ crates/ui-state/src/settings.rs      | 26 +++++++++++++++++++++++++-
+ crates/ui-state/src/settings/page.rs |  1 -
+ crates/ui/src/app/boot.rs            |  5 ++++-
+ crates/ui/src/app/settingsui.rs      |  2 +-
+ 5 files changed, 31 insertions(+), 5 deletions(-)
+
+diff --git a/crates/ui-state/src/prefs.rs b/crates/ui-state/src/prefs.rs
+index d0e13e1..7a66e3f 100644
+--- a/crates/ui-state/src/prefs.rs
++++ b/crates/ui-state/src/prefs.rs
+@@ -193,7 +193,6 @@ flags![
+     ("reduce_motion", reduce_motion),
+     ("touch_gestures", touch_gestures),
+     ("natural_scroll", natural_scroll),
+-    ("share_cache", share_cache),
+     ("private_mode", private_mode),
+     ("episode_alerts", episode_alerts),
+     ("dim_idle", dim_idle),
+@@ -375,6 +374,7 @@ impl Prefs {
+         for (name, get, _) in FLAGS {
+             let _ = store.set_flag(name, get(self));
+         }
++        let _ = store.set_flag("share_cache", false);
+         self.night.save(store);
+         let put = |name: &str, value: String| {
+             let _ = store.set_setting(name, &value);
+diff --git a/crates/ui-state/src/settings.rs b/crates/ui-state/src/settings.rs
+index 65f63b8..75e7cf4 100644
+--- a/crates/ui-state/src/settings.rs
++++ b/crates/ui-state/src/settings.rs
+@@ -724,7 +724,7 @@ mod tests {
+             reduce_motion: true,
+             touch_gestures: false,
+             natural_scroll: false,
+-            share_cache: true,
++            share_cache: false,
+             mark_watched: 95,
+             private_mode: true,
+             episode_alerts: false,
+@@ -1662,4 +1662,28 @@ mod tests {
+         );
+         assert_eq!(state.activate(row.id, &mut prefs), None);
+     }
++
++    #[test]
++    fn share_cache_is_hidden_and_forced_off() {
++        let store = MemoryStore::new();
++        store.set_flag("share_cache", true).unwrap();
++        let prefs = Prefs::load(&store);
++        assert!(!prefs.share_cache);
++        prefs.save(&store);
++        assert!(!store.flag("share_cache", true));
++
++        let mut state = SettingsState::new(false, true);
++        let storage = Category::ALL
++            .iter()
++            .position(|c| *c == Category::Storage)
++            .unwrap();
++        state.select_category(storage);
++        let page = state.page(&view(&prefs, &[]));
++        assert!(
++            page.groups
++                .iter()
++                .flat_map(|g| &g.rows)
++                .all(|r| r.title != "Share show info with other PCs")
++        );
++    }
+ }
+diff --git a/crates/ui-state/src/settings/page.rs b/crates/ui-state/src/settings/page.rs
+index 90323d1..1092d7e 100644
+--- a/crates/ui-state/src/settings/page.rs
++++ b/crates/ui-state/src/settings/page.rs
+@@ -142,7 +142,6 @@ fn groups_of(state: &SettingsState, view: &SettingsView) -> Vec<(&'static str, V
+                 Item::HiddenShows,
+                 Item::Data,
+                 Item::ClearCache,
+-                Item::ShareCache,
+             ]);
+             if state.stick_attached {
+                 rows.push(Item::Eject);
+diff --git a/crates/ui/src/app/boot.rs b/crates/ui/src/app/boot.rs
+index 3e7fe91..a72d282 100644
+--- a/crates/ui/src/app/boot.rs
++++ b/crates/ui/src/app/boot.rs
+@@ -118,7 +118,10 @@ pub fn run(deps: Deps, on_ready: impl FnOnce(Remote)) -> Result<()> {
+     if let Err(e) = mio_system::set_natural_scroll(prefs.natural_scroll) {
+         eprintln!("mio: cannot apply touchpad natural scrolling: {e:#}");
+     }
+-    deps.store.set_sharing(prefs.share_cache);
++    if deps.store.flag("share_cache", false) {
++        let _ = deps.store.set_flag("share_cache", false);
++    }
++    deps.store.set_sharing(false);
+     mio_core::resume::set_watched_percent(prefs.mark_watched);
+     let (boost, evener) = (prefs.boost, prefs.evener);
+     let torrent_prefs = crate::torrent_prefs::TorrentPrefs::load(&*deps.store);
+diff --git a/crates/ui/src/app/settingsui.rs b/crates/ui/src/app/settingsui.rs
+index 639c4e2..371fd77 100644
+--- a/crates/ui/src/app/settingsui.rs
++++ b/crates/ui/src/app/settingsui.rs
+@@ -24,7 +24,7 @@ impl App {
+         if let Err(e) = mio_system::set_natural_scroll(self.prefs.natural_scroll) {
+             eprintln!("mio: cannot apply touchpad natural scrolling: {e:#}");
+         }
+-        self.store.set_sharing(self.prefs.share_cache);
++        self.store.set_sharing(false);
+         self.save_prefs();
+         if titles_changed {
+             self.rebuild_library();
+-- 
+2.56.1
+

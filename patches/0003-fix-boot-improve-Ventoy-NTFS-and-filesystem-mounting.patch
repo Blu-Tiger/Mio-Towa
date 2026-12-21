@@ -1,0 +1,136 @@
+From 68acfaedfe86a407ae20311e47e535df4ede7ba2 Mon Sep 17 00:00:00 2001
+From: Blu-Tiger <65156144+Blu-Tiger@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:04:14 +0100
+Subject: [PATCH 3/7] fix(boot): improve Ventoy NTFS and filesystem mounting
+
+---
+ .../etc/initramfs-tools/hooks/zz-mio-trim     |  7 +++
+ image/mkosi.extra/etc/initramfs-tools/modules |  2 +
+ .../etc/initramfs-tools/scripts/mio           | 54 +++++++++++++++++--
+ image/mkosi.extra/usr/local/bin/mio-data      |  3 +-
+ 4 files changed, 60 insertions(+), 6 deletions(-)
+
+diff --git a/image/mkosi.extra/etc/initramfs-tools/hooks/zz-mio-trim b/image/mkosi.extra/etc/initramfs-tools/hooks/zz-mio-trim
+index 66fac8e..0ec8d5b 100755
+--- a/image/mkosi.extra/etc/initramfs-tools/hooks/zz-mio-trim
++++ b/image/mkosi.extra/etc/initramfs-tools/hooks/zz-mio-trim
+@@ -13,6 +13,13 @@ if [ -x /usr/sbin/losetup ]; then
+ elif [ -x /sbin/losetup ]; then
+ 	copy_exec /sbin/losetup /sbin/losetup
+ fi
++for bin in ntfs-3g fusermount3 fusermount; do
++	if [ -x "/usr/bin/$bin" ]; then
++		copy_exec "/usr/bin/$bin" "/usr/bin/$bin"
++	elif [ -x "/bin/$bin" ]; then
++		copy_exec "/bin/$bin" "/bin/$bin"
++	fi
++done
+ 
+ for moddir in "${DESTDIR}"/usr/lib/modules/*/kernel "${DESTDIR}"/lib/modules/*/kernel; do
+ 	[ -d "$moddir" ] || continue
+diff --git a/image/mkosi.extra/etc/initramfs-tools/modules b/image/mkosi.extra/etc/initramfs-tools/modules
+index 84d6e79..9e03e0b 100644
+--- a/image/mkosi.extra/etc/initramfs-tools/modules
++++ b/image/mkosi.extra/etc/initramfs-tools/modules
+@@ -8,6 +8,8 @@ ntfs3
+ ext4
+ xfs
+ udf
++btrfs
++fuse
+ nls_cp437
+ nls_ascii
+ nls_utf8
+diff --git a/image/mkosi.extra/etc/initramfs-tools/scripts/mio b/image/mkosi.extra/etc/initramfs-tools/scripts/mio
+index 1af3e0c..7ebe351 100644
+--- a/image/mkosi.extra/etc/initramfs-tools/scripts/mio
++++ b/image/mkosi.extra/etc/initramfs-tools/scripts/mio
+@@ -403,17 +403,61 @@ mio_ventoy_setup()
+ 		v_at=$((v_at + 1))
+ 	done
+ 	mio_message find
+-	for m in exfat ntfs3 ext4 vfat xfs udf nls_utf8 nls_cp437 nls_ascii; do
++	for m in nls_utf8 nls_cp437 nls_ascii; do
+ 		modprobe "$m" 2>/dev/null
+ 	done
+ 	mkdir -p "$work/ventoy-part"
++	v_raw_fs=
++	v_probe=
++	if command -v blkid >/dev/null 2>&1; then
++		v_raw_fs=$(blkid -s TYPE -o value "/dev/$vtoy_part" 2>/dev/null)
++		case "$v_raw_fs" in
++		ntfs) v_probe=ntfs3 ;;
++		ext2 | ext3 | ext4) v_probe=ext4 ;;
++		exfat | vfat | xfs | udf | btrfs) v_probe="$v_raw_fs" ;;
++		esac
++	fi
+ 	v_mounted=0
+-	if [ -n "$vtoy_fs" ] && mount -t "$vtoy_fs" -o ro "/dev/$vtoy_part" "$work/ventoy-part" 2>/dev/null; then
+-		v_mounted=1
+-	elif mount -o ro "/dev/$vtoy_part" "$work/ventoy-part" 2>/dev/null; then
++	v_actual_fs=
++	v_tried=
++	for v_try_fs in $v_probe $vtoy_fs exfat ntfs3 vfat ext4 xfs udf btrfs; do
++		case " $v_tried " in
++		*" $v_try_fs "*) continue ;;
++		esac
++		v_tried="$v_tried $v_try_fs"
++		modprobe "$v_try_fs" 2>/dev/null
++		if mount -t "$v_try_fs" -o ro "/dev/$vtoy_part" "$work/ventoy-part" 2>/dev/null; then
++			v_mounted=1
++			v_actual_fs="$v_try_fs"
++			break
++		fi
++		if [ "$v_try_fs" = ntfs3 ]; then
++			v_ntfs3_err=$(mount -t ntfs3 -o ro,force "/dev/$vtoy_part" "$work/ventoy-part" 2>&1) && {
++				v_mounted=1
++				v_actual_fs=ntfs3
++				break
++			}
++			mio_say "ntfs3 failed: $v_ntfs3_err"
++			if command -v ntfs-3g >/dev/null 2>&1; then
++				modprobe fuse 2>/dev/null
++				udevadm settle --timeout=2 2>/dev/null
++				[ -c /dev/fuse ] || mknod /dev/fuse c 10 229 2>/dev/null
++				v_ntfs3g_err=$(ntfs-3g -o ro "/dev/$vtoy_part" "$work/ventoy-part" 2>&1) && {
++					v_mounted=1
++					v_actual_fs=ntfs3
++					break
++				}
++				mio_say "ntfs-3g failed: $v_ntfs3g_err"
++			else
++				mio_say "ntfs-3g not found in initramfs"
++			fi
++		fi
++	done
++	if [ "$v_mounted" = 0 ] && mount -o ro "/dev/$vtoy_part" "$work/ventoy-part" 2>/dev/null; then
+ 		v_mounted=1
+ 	fi
+-	[ "$v_mounted" = 1 ] || mio_fatal failed "mio: cannot mount Ventoy partition /dev/$vtoy_part"
++	[ "$v_mounted" = 1 ] || mio_fatal failed "mio: cannot mount Ventoy partition /dev/$vtoy_part (type=${v_raw_fs:-unknown}, vtoy_part_type=$vtoy_part_type)"
++	[ -n "$v_actual_fs" ] && vtoy_fs="$v_actual_fs"
+ 	vtoy_img="$work/ventoy-part$vtoy_img_path"
+ 	if [ -L "$vtoy_img" ] || [ ! -f "$vtoy_img" ]; then
+ 		umount "$work/ventoy-part" 2>/dev/null
+diff --git a/image/mkosi.extra/usr/local/bin/mio-data b/image/mkosi.extra/usr/local/bin/mio-data
+index 7e9cfca..783762a 100755
+--- a/image/mkosi.extra/usr/local/bin/mio-data
++++ b/image/mkosi.extra/usr/local/bin/mio-data
+@@ -73,12 +73,13 @@ ventoy_mount_host() {
+ 		;;
+ 	ntfs3)
+ 		mount -t ntfs3 -o "${v_mode},noatime,nodev,nosuid,noexec,iocharset=utf8" "$v_dev" "$VENTOY_HOST" 2>/dev/null && return 0
++		[ "$v_mode" = ro ] && mount -t ntfs3 -o "ro,force,noatime,nodev,nosuid,noexec,iocharset=utf8" "$v_dev" "$VENTOY_HOST" 2>/dev/null && return 0
+ 		command -v ntfs-3g >/dev/null 2>&1 && ntfs-3g -o "${v_mode},noatime,nodev,nosuid,noexec" "$v_dev" "$VENTOY_HOST" 2>/dev/null && return 0
+ 		;;
+ 	vfat)
+ 		mount -t vfat -o "${v_mode},noatime,nodev,nosuid,noexec,iocharset=utf8" "$v_dev" "$VENTOY_HOST" 2>/dev/null && return 0
+ 		;;
+-	ext4 | xfs | udf)
++	ext4 | xfs | udf | btrfs)
+ 		mount -t "$v_type" -o "${v_mode},noatime,nodev,nosuid,noexec" "$v_dev" "$VENTOY_HOST" 2>/dev/null && return 0
+ 		;;
+ 	esac
+-- 
+2.56.1
+

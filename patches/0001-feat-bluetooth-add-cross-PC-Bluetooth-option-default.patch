@@ -1,0 +1,1260 @@
+From 68319f2fd0577da3434fd25738a2ec0188995fe9 Mon Sep 17 00:00:00 2001
+From: Blu-Tiger <65156144+Blu-Tiger@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:08:13 +0100
+Subject: [PATCH 1/7] feat(bluetooth): add cross-PC Bluetooth option (default
+ off)
+
+---
+ crates/store/src/bt_shared.rs            | 157 ++++++++++++++
+ crates/store/src/lib.rs                  |   2 +
+ crates/system/src/bluetooth/mgmt.rs      | 221 +++++++++++++++++--
+ crates/system/src/bluetooth/mod.rs       |  53 ++++-
+ crates/system/src/privileged.rs          |  20 ++
+ crates/ui-state/src/settings.rs          |  99 ++++++++-
+ crates/ui-state/src/settings/activate.rs |   7 +
+ crates/ui-state/src/settings/items.rs    |   6 +
+ crates/ui-state/src/settings/page.rs     |  35 +++-
+ crates/ui/src/app/bluetooth.rs           | 256 +++++++++++++++++++----
+ 10 files changed, 792 insertions(+), 64 deletions(-)
+ create mode 100644 crates/store/src/bt_shared.rs
+
+diff --git a/crates/store/src/bt_shared.rs b/crates/store/src/bt_shared.rs
+new file mode 100644
+index 0000000..f590bc5
+--- /dev/null
++++ b/crates/store/src/bt_shared.rs
+@@ -0,0 +1,157 @@
++use std::collections::BTreeMap;
++use std::fs;
++use std::path::{Path, PathBuf};
++
++use anyhow::{Context, Result};
++use hkdf::Hkdf;
++use serde::{Deserialize, Serialize};
++use sha2::{Digest, Sha256};
++
++use crate::crypt::{self, Salt};
++
++const FILE_NAME: &str = "bluetooth.bin";
++
++/// Derive a deterministic locally-administered unicast Bluetooth MAC address
++/// shared across all PCs that boot from the same Mio stick.
++pub fn shared_mac(salt: &Salt) -> [u8; 6] {
++    let mut hasher = Sha256::new();
++    hasher.update(b"mio-bt-shared-mac-v1:");
++    hasher.update(salt);
++    let digest = hasher.finalize();
++    let mut out = [
++        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5],
++    ];
++    // Locally administered (bit 1 = 1) and unicast (bit 0 = 0).
++    // Also guarantees the result is neither 00:00:00:00:00:00 nor FF:FF:FF:FF:FF:FF.
++    out[0] = (out[0] | 0x02) & !0x01;
++    out
++}
++
++pub fn format_shared_mac(salt: &Salt) -> String {
++    let m = shared_mac(salt);
++    format!(
++        "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
++        m[0], m[1], m[2], m[3], m[4], m[5]
++    )
++}
++
++fn derive_key(salt: &Salt) -> [u8; 32] {
++    let mut key = [0u8; 32];
++    Hkdf::<Sha256>::new(Some(salt), b"mio shared bluetooth")
++        .expand(b"mio shared bluetooth key", &mut key)
++        .expect("32 bytes fit");
++    key
++}
++
++#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct SharedBluetoothData {
++    pub enabled: bool,
++    pub keys: BTreeMap<String, String>,
++}
++
++/// Encrypted stick-wide Bluetooth state (`<stick>/mio/bluetooth.bin`) readable
++/// on every PC booted from the same stick.
++#[derive(Clone)]
++pub struct SharedBluetooth {
++    path: PathBuf,
++    key: [u8; 32],
++    mac: String,
++}
++
++impl SharedBluetooth {
++    pub fn new(mio_root: &Path, salt: &Salt) -> Self {
++        Self {
++            path: mio_root.join(FILE_NAME),
++            key: derive_key(salt),
++            mac: format_shared_mac(salt),
++        }
++    }
++
++    pub fn mac(&self) -> &str {
++        &self.mac
++    }
++
++    pub fn load(&self) -> Result<SharedBluetoothData> {
++        let bytes = match fs::read(&self.path) {
++            Ok(bytes) => bytes,
++            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
++                return Ok(SharedBluetoothData::default());
++            }
++            Err(e) => {
++                return Err(e).with_context(|| format!("reading {}", self.path.display()));
++            }
++        };
++        let plain = crypt::open(&self.key, &bytes)?;
++        Ok(serde_json::from_slice(&plain)?)
++    }
++
++    pub fn save(&self, data: &SharedBluetoothData) -> Result<()> {
++        let Some(parent) = self.path.parent() else {
++            anyhow::bail!("missing parent directory for {}", self.path.display());
++        };
++        if !parent.is_dir() {
++            anyhow::bail!("{} is not mounted", parent.display());
++        }
++        let plain = serde_json::to_vec(data)?;
++        let sealed = crypt::seal(&self.key, &plain)?;
++        crypt::write_atomic(&self.path, &sealed)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn shared_mac_is_deterministic_valid_laa_unicast_and_varies_by_salt() {
++        let s1 = [1u8; 32];
++        let s2 = [2u8; 32];
++        let m1 = shared_mac(&s1);
++        let m2 = shared_mac(&s2);
++        assert_eq!(m1, shared_mac(&s1));
++        assert_ne!(m1, m2);
++        assert_eq!(m1[0] & 0x03, 0x02);
++        assert_eq!(m2[0] & 0x03, 0x02);
++        assert_eq!(format_shared_mac(&s1).len(), 17);
++    }
++
++    #[test]
++    fn shared_bluetooth_defaults_off_and_round_trips_encrypted() {
++        let dir = tempfile::tempdir().unwrap();
++        let salt = [42u8; 32];
++        let pc_a = SharedBluetooth::new(dir.path(), &salt);
++        assert_eq!(pc_a.load().unwrap(), SharedBluetoothData::default());
++
++        let mut data = SharedBluetoothData {
++            enabled: true,
++            keys: BTreeMap::new(),
++        };
++        data.keys.insert(
++            format!("bt.{}/11:22:33:44:55:66", pc_a.mac()),
++            "[LinkKey]\nKey=SECRETKEY123\n".into(),
++        );
++        pc_a.save(&data).unwrap();
++
++        let raw = fs::read(dir.path().join(FILE_NAME)).unwrap();
++        assert!(!String::from_utf8_lossy(&raw).contains("SECRETKEY123"));
++
++        // Another PC with the same stick salt reads the exact same state & MAC.
++        let pc_b = SharedBluetooth::new(dir.path(), &salt);
++        assert_eq!(pc_b.mac(), pc_a.mac());
++        assert_eq!(pc_b.load().unwrap(), data);
++
++        // A different stick salt cannot decrypt it.
++        let other_stick = SharedBluetooth::new(dir.path(), &[99u8; 32]);
++        assert!(other_stick.load().is_err());
++    }
++
++    #[test]
++    fn save_does_not_recreate_a_detached_stick_folder() {
++        let dir = tempfile::tempdir().unwrap();
++        let missing = dir.path().join("detached").join("mio");
++        let shared = SharedBluetooth::new(&missing, &[7u8; 32]);
++        assert!(shared.save(&SharedBluetoothData::default()).is_err());
++        assert!(!dir.path().join("detached").exists());
++    }
++}
+diff --git a/crates/store/src/lib.rs b/crates/store/src/lib.rs
+index 3e4fcb5..c5a7485 100644
+--- a/crates/store/src/lib.rs
++++ b/crates/store/src/lib.rs
+@@ -1,3 +1,4 @@
++mod bt_shared;
+ mod common;
+ pub mod crypt;
+ pub mod devmode;
+@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
+ use anyhow::Result;
+ use mio_core::media::MediaKey;
+ 
++pub use bt_shared::{SharedBluetooth, SharedBluetoothData, format_shared_mac, shared_mac};
+ pub use common::CommonCache;
+ pub use crypt::{DeviceKeys, Salt, derive, load_or_create_salt};
+ pub use file::{FileStore, out_of_space, rekey};
+diff --git a/crates/system/src/bluetooth/mgmt.rs b/crates/system/src/bluetooth/mgmt.rs
+index 85e51f4..de8d015 100644
+--- a/crates/system/src/bluetooth/mgmt.rs
++++ b/crates/system/src/bluetooth/mgmt.rs
+@@ -44,6 +44,10 @@ pub fn parse_mac(s: &str) -> Option<[u8; 6]> {
+     Some(out)
+ }
+ 
++pub fn parse_valid_mac(s: &str) -> Option<[u8; 6]> {
++    parse_mac(s).filter(|m| *m != [0u8; 6] && *m != [0xFFu8; 6])
++}
++
+ pub fn format_mac(mac: [u8; 6]) -> String {
+     format!(
+         "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+@@ -163,12 +167,60 @@ fn parse_controller_info(payload: &[u8]) -> Option<([u8; 6], bool)> {
+     Some((from_mgmt_bdaddr(raw), powered))
+ }
+ 
++#[cfg(any(target_os = "linux", test))]
++fn hw_marker_path(dir: &Path, index: u16) -> PathBuf {
++    dir.join(format!("hw-hci{index}"))
++}
++
++#[cfg(any(target_os = "linux", test))]
++fn remember_hw_mac(dir: &Path, index: u16, current: [u8; 6]) -> [u8; 6] {
++    let path = hw_marker_path(dir, index);
++    if let Ok(text) = std::fs::read_to_string(&path)
++        && let Some(parsed) = parse_mac(text.trim())
++    {
++        return parsed;
++    }
++    if std::fs::create_dir_all(dir).is_ok() {
++        let _ = std::fs::write(&path, format!("{}\n", format_mac(current)));
++    }
++    current
++}
++
++#[cfg(any(target_os = "linux", test))]
++fn target_for_controller(
++    real: [u8; 6],
++    is_primary: bool,
++    target_override: Option<[u8; 6]>,
++    saved: &[(String, String)],
++) -> [u8; 6] {
++    if is_primary && let Some(override_mac) = target_override {
++        return override_mac;
++    }
++    let real_str = format_mac(real);
++    let has_saved_for_real = saved.iter().any(|(name, _)| {
++        key_parts(name).is_some_and(|(adapter, _)| adapter.eq_ignore_ascii_case(&real_str))
++    });
++    if has_saved_for_real {
++        real
++    } else {
++        spoof_mac(real)
++    }
++}
++
++#[derive(Debug, Clone, Default, PartialEq, Eq)]
++pub(super) struct SpoofOutcome {
++    pub changed: bool,
++    pub stopped_service: bool,
++    pub applied_target: bool,
++    pub target_error: Option<String>,
++}
++
+ #[cfg(any(target_os = "linux", test))]
+ fn marker_path(dir: &Path, address: &str) -> PathBuf {
+     dir.join(address.replace(':', "-"))
+ }
+ 
+-#[cfg(any(target_os = "linux", test))]
++#[cfg(test)]
+ fn should_spoof(current: &str, saved: &[(String, String)], marker_dir: &Path) -> bool {
+     if marker_path(marker_dir, current).exists() {
+         return false;
+@@ -222,9 +274,9 @@ mod linux {
+ 
+     use super::{
+         MARKER_DIR, MGMT_INDEX_NONE, MGMT_OP_READ_INDEX_LIST, MGMT_OP_READ_INFO,
+-        MGMT_OP_SET_POWERED, MGMT_OP_SET_PUBLIC_ADDRESS, decode_reply, encode_cmd, format_mac,
+-        parse_controller_info, parse_index_list, record_spoofed, should_spoof, spoof_mac,
+-        status_name, to_mgmt_bdaddr,
++        MGMT_OP_SET_POWERED, MGMT_OP_SET_PUBLIC_ADDRESS, SpoofOutcome, decode_reply, encode_cmd,
++        format_mac, parse_controller_info, parse_index_list, parse_valid_mac, record_spoofed,
++        remember_hw_mac, status_name, target_for_controller, to_mgmt_bdaddr,
+     };
+ 
+     const AF_BLUETOOTH: libc::c_int = 31;
+@@ -363,78 +415,177 @@ mod linux {
+         }
+     }
+ 
+-    pub(super) fn spoof_adapters(saved: &[(String, String)]) -> bool {
++    fn user_error(err: &MgmtError) -> String {
++        match err {
++            MgmtError::Status(0x0c) => {
++                "This Bluetooth adapter does not support MAC spoofing".to_owned()
++            }
++            MgmtError::Status(0x12) => "Bluetooth is blocked by a hardware switch".to_owned(),
++            MgmtError::Status(0x14) => "Changing the Bluetooth MAC requires root".to_owned(),
++            other => format!("Could not set Bluetooth MAC ({other})"),
++        }
++    }
++
++    pub(super) fn spoof_adapters(
++        saved: &[(String, String)],
++        target_mac: Option<&str>,
++    ) -> SpoofOutcome {
++        let target_override = target_mac.and_then(parse_valid_mac);
+         let sock = match MgmtSocket::open() {
+             Ok(s) => s,
+             Err(e) => {
+                 eprintln!("mio: bluetooth: cannot open MGMT socket for MAC spoofing: {e}");
+-                return false;
++                return SpoofOutcome {
++                    target_error: target_override
++                        .map(|_| "Cannot access Bluetooth management socket".to_owned()),
++                    ..SpoofOutcome::default()
++                };
+             }
+         };
+-        let indices = match sock.call(MGMT_OP_READ_INDEX_LIST, MGMT_INDEX_NONE, &[]) {
++        let mut indices = match sock.call(MGMT_OP_READ_INDEX_LIST, MGMT_INDEX_NONE, &[]) {
+             Ok(data) => parse_index_list(&data),
+             Err(e) => {
+                 eprintln!("mio: bluetooth: cannot list adapters for MAC spoofing: {e}");
+-                return false;
++                return SpoofOutcome {
++                    target_error: target_override
++                        .map(|_| "Cannot list Bluetooth adapters".to_owned()),
++                    ..SpoofOutcome::default()
++                };
+             }
+         };
++        indices.sort_unstable();
++        if indices.is_empty() {
++            return SpoofOutcome {
++                target_error: target_override.map(|_| "No Bluetooth adapter found".to_owned()),
++                ..SpoofOutcome::default()
++            };
++        }
+ 
+         let marker_dir = Path::new(MARKER_DIR);
+-        let mut changed = false;
+-        for index in indices {
++        let mut outcome = SpoofOutcome::default();
++        for (pos, index) in indices.into_iter().enumerate() {
++            let is_primary = pos == 0;
+             let info = match sock.call(MGMT_OP_READ_INFO, index, &[]) {
+                 Ok(data) => data,
+                 Err(e) => {
+                     eprintln!("mio: bluetooth: cannot read hci{index} info: {e}");
++                    if is_primary && target_override.is_some() {
++                        outcome.target_error = Some(user_error(&e));
++                    }
+                     continue;
+                 }
+             };
+             let Some((current_bytes, was_powered)) = parse_controller_info(&info) else {
+                 continue;
+             };
+-            let current = format_mac(current_bytes);
+-            if !should_spoof(&current, saved, marker_dir) {
++            let real_bytes = remember_hw_mac(marker_dir, index, current_bytes);
++            let target_bytes =
++                target_for_controller(real_bytes, is_primary, target_override, saved);
++            if current_bytes == target_bytes {
++                if is_primary && target_override.is_some() {
++                    outcome.applied_target = true;
++                }
+                 continue;
+             }
+ 
+-            let target_bytes = spoof_mac(current_bytes);
++            let current = format_mac(current_bytes);
+             let target = format_mac(target_bytes);
+ 
++            if !outcome.stopped_service {
++                let was_active = std::process::Command::new("systemctl")
++                    .args(["is-active", "--quiet", "bluetooth.service"])
++                    .status()
++                    .is_ok_and(|s| s.success());
++                if was_active {
++                    let _ = std::process::Command::new("systemctl")
++                        .args(["stop", "bluetooth.service"])
++                        .status();
++                    outcome.stopped_service = true;
++                }
++            }
++
+             if was_powered && let Err(e) = sock.call(MGMT_OP_SET_POWERED, index, &[0]) {
+                 eprintln!(
+                     "mio: bluetooth: cannot power off hci{index} ({current}) for MAC spoofing: {e}"
+                 );
++                if is_primary && target_override.is_some() {
++                    outcome.target_error = Some(user_error(&e));
++                }
+                 continue;
+             }
+ 
+             let bdaddr = to_mgmt_bdaddr(target_bytes);
+             match sock.call(MGMT_OP_SET_PUBLIC_ADDRESS, index, &bdaddr) {
+                 Ok(_) => {
+-                    record_spoofed(marker_dir, &target);
+-                    eprintln!("mio: bluetooth: spoofed hci{index} address {current} -> {target}");
+-                    changed = true;
++                    // Power on once so the kernel commits hdev->set_bdaddr to the
++                    // hardware and updates hdev->bdaddr before bluetoothd starts.
++                    let mut verified = true;
++                    match sock.call(MGMT_OP_SET_POWERED, index, &[1]) {
++                        Ok(_) => {
++                            if let Ok(after_data) = sock.call(MGMT_OP_READ_INFO, index, &[])
++                                && let Some((after_bytes, _)) = parse_controller_info(&after_data)
++                                && after_bytes != target_bytes
++                            {
++                                verified = false;
++                                let actual = format_mac(after_bytes);
++                                eprintln!(
++                                    "mio: bluetooth: hci{index} kept address {actual} instead of {target}"
++                                );
++                                if is_primary && target_override.is_some() {
++                                    outcome.target_error = Some(
++                                        "This Bluetooth adapter does not support MAC spoofing"
++                                            .to_owned(),
++                                    );
++                                }
++                            }
++                            if !was_powered {
++                                let _ = sock.call(MGMT_OP_SET_POWERED, index, &[0]);
++                            }
++                        }
++                        Err(MgmtError::Status(0x12)) => {
++                            // RF-killed while radio is off; public_addr is queued for next power-on.
++                        }
++                        Err(e) => {
++                            eprintln!(
++                                "mio: bluetooth: cannot verify spoofed address on hci{index}: {e}"
++                            );
++                        }
++                    }
++                    if verified {
++                        record_spoofed(marker_dir, &target);
++                        eprintln!(
++                            "mio: bluetooth: spoofed hci{index} address {current} -> {target}"
++                        );
++                        outcome.changed = true;
++                        if is_primary && target_override.is_some() {
++                            outcome.applied_target = true;
++                        }
++                    }
+                 }
+                 Err(e) => {
+                     eprintln!(
+                         "mio: bluetooth: hci{index} ({current}) does not support MAC spoofing ({e}); keeping hardware address"
+                     );
++                    if is_primary && target_override.is_some() {
++                        outcome.target_error = Some(user_error(&e));
++                    }
+                     if was_powered {
+                         let _ = sock.call(MGMT_OP_SET_POWERED, index, &[1]);
+                     }
+                 }
+             }
+         }
+-        changed
++        outcome
+     }
+ }
+ 
+-pub(super) fn spoof_adapters(saved: &[(String, String)]) -> bool {
++pub(super) fn spoof_adapters(saved: &[(String, String)], target_mac: Option<&str>) -> SpoofOutcome {
+     #[cfg(target_os = "linux")]
+-    return linux::spoof_adapters(saved);
++    return linux::spoof_adapters(saved, target_mac);
+     #[cfg(not(target_os = "linux"))]
+     {
+-        let _ = saved;
+-        false
++        let _ = (saved, target_mac);
++        SpoofOutcome::default()
+     }
+ }
+ 
+@@ -555,4 +706,32 @@ mod tests {
+         record_spoofed(dir.path(), &spoofed);
+         assert!(!should_spoof(&spoofed, &[], dir.path()));
+     }
++
++    #[test]
++    fn hw_mac_is_recorded_once_and_target_switches_cleanly_between_modes() {
++        let dir = tempfile::tempdir().unwrap();
++        let real = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
++        let per_pc = spoof_mac(real);
++        let shared = [0x02, 0x42, 0x42, 0x42, 0x42, 0x42];
++
++        // First call records the real hardware MAC; later calls with spoofed MAC still return real.
++        assert_eq!(remember_hw_mac(dir.path(), 0, real), real);
++        assert_eq!(remember_hw_mac(dir.path(), 0, shared), real);
++        assert_eq!(remember_hw_mac(dir.path(), 0, per_pc), real);
++
++        // Cross-PC ON -> primary gets shared MAC, secondary keeps per-PC spoof.
++        assert_eq!(target_for_controller(real, true, Some(shared), &[]), shared);
++        assert_eq!(
++            target_for_controller(real, false, Some(shared), &[]),
++            per_pc
++        );
++
++        // Cross-PC OFF -> switches back to per-PC spoof (or real if legacy keys exist).
++        assert_eq!(target_for_controller(real, true, None, &[]), per_pc);
++        let legacy = vec![(
++            format!("bt.{}/11:22:33:44:55:66", format_mac(real)),
++            "info".into(),
++        )];
++        assert_eq!(target_for_controller(real, true, None, &legacy), real);
++    }
+ }
+diff --git a/crates/system/src/bluetooth/mod.rs b/crates/system/src/bluetooth/mod.rs
+index 9eb7fdf..4ebb2fd 100644
+--- a/crates/system/src/bluetooth/mod.rs
++++ b/crates/system/src/bluetooth/mod.rs
+@@ -2,11 +2,18 @@
+ mod bluez;
+ mod mgmt;
+ 
+-pub use mgmt::{format_mac, parse_mac, spoof_mac};
++pub use mgmt::{format_mac, parse_mac, parse_valid_mac, spoof_mac};
+ 
+ pub const KEYS_DIR: &str = "/var/lib/bluetooth";
+ const A2DP_SINK_UUID: &str = "0000110b-0000-1000-8000-00805f9b34fb";
+ 
++#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
++pub struct RestoreResult {
++    pub restarted: bool,
++    pub applied_target: bool,
++    pub target_error: Option<String>,
++}
++
+ pub fn restore_keys(saved: Vec<(String, String)>) -> bool {
+     if mio_helper::remote() {
+         return mio_helper::call(crate::privileged::BT_RESTORE, &saved).unwrap_or_else(|e| {
+@@ -18,14 +25,47 @@ pub fn restore_keys(saved: Vec<(String, String)>) -> bool {
+ }
+ 
+ pub fn restore_keys_here(saved: Vec<(String, String)>) -> bool {
+-    let spoofed = mgmt::spoof_adapters(&saved);
++    restore_with_mac_here(None, saved).restarted
++}
++
++pub fn restore_with_mac(target_mac: Option<&str>, saved: Vec<(String, String)>) -> RestoreResult {
++    if mio_helper::remote() {
++        let req = crate::privileged::BtRestoreRequest {
++            target_mac: target_mac.map(str::to_owned),
++            saved,
++        };
++        return mio_helper::call(crate::privileged::BT_RESTORE_MAC, &req).unwrap_or_else(|e| {
++            eprintln!("mio: cannot apply Bluetooth adapter state: {e:#}");
++            RestoreResult {
++                target_error: target_mac.map(|_| format!("{e:#}")),
++                ..RestoreResult::default()
++            }
++        });
++    }
++    restore_with_mac_here(target_mac, saved)
++}
++
++pub fn restore_with_mac_here(
++    target_mac: Option<&str>,
++    saved: Vec<(String, String)>,
++) -> RestoreResult {
++    let outcome = mgmt::spoof_adapters(&saved, target_mac);
+     let wrote = write_keys(std::path::Path::new(KEYS_DIR), saved);
+-    if spoofed || wrote {
++    let restarted = outcome.stopped_service || outcome.changed || wrote;
++    if outcome.stopped_service {
++        let _ = std::process::Command::new("systemctl")
++            .args(["start", "bluetooth.service"])
++            .status();
++    } else if outcome.changed || wrote {
+         let _ = std::process::Command::new("systemctl")
+             .args(["restart", "bluetooth.service"])
+             .status();
+     }
+-    spoofed || wrote
++    RestoreResult {
++        restarted,
++        applied_target: outcome.applied_target,
++        target_error: outcome.target_error,
++    }
+ }
+ 
+ pub fn read_keys(adapter: &str, devices: Vec<String>) -> Vec<(String, String)> {
+@@ -57,11 +97,12 @@ fn write_keys(root: &std::path::Path, saved: Vec<(String, String)>) -> bool {
+             continue;
+         };
+         let dir = root.join(adapter).join(device);
+-        if dir.join("info").exists() {
++        let file = dir.join("info");
++        if std::fs::read_to_string(&file).ok().as_deref() == Some(info.as_str()) {
+             continue;
+         }
+         if std::fs::create_dir_all(&dir).is_ok()
+-            && crate::wifi::write_private(&dir.join("info"), info.as_bytes()).is_ok()
++            && crate::wifi::write_private(&file, info.as_bytes()).is_ok()
+         {
+             wrote = true;
+         }
+diff --git a/crates/system/src/privileged.rs b/crates/system/src/privileged.rs
+index 228ef1d..417520a 100644
+--- a/crates/system/src/privileged.rs
++++ b/crates/system/src/privileged.rs
+@@ -23,6 +23,7 @@ pub const PPPOE_CONNECT: &str = "pppoe.connect";
+ pub const PPPOE_DISCONNECT: &str = "pppoe.disconnect";
+ pub const PPPOE_STATUS: &str = "pppoe.status";
+ pub const BT_RESTORE: &str = "bluetooth.restore";
++pub const BT_RESTORE_MAC: &str = "bluetooth.restore_mac";
+ pub const BT_READ: &str = "bluetooth.read";
+ #[cfg(target_os = "linux")]
+ pub const BT_UNBLOCK: &str = "bluetooth.unblock";
+@@ -46,6 +47,12 @@ pub(crate) struct EnterpriseProfile {
+     pub only_missing: bool,
+ }
+ 
++#[derive(Serialize, Deserialize)]
++pub(crate) struct BtRestoreRequest {
++    pub target_mac: Option<String>,
++    pub saved: Vec<(String, String)>,
++}
++
+ #[derive(Serialize, Deserialize)]
+ pub(crate) struct Remount {
+     pub name: String,
+@@ -155,6 +162,19 @@ pub fn serve(op: &str, args: Value, ctx: &mut mio_helper::Ctx) -> Option<Result<
+         BT_RESTORE => mio_helper::args(args)
+             .map(|saved| bluetooth::restore_keys_here(bluetooth_keys(saved)))
+             .and_then(mio_helper::reply),
++        BT_RESTORE_MAC => mio_helper::args(args).and_then(|req: BtRestoreRequest| {
++            let target = match req.target_mac.as_deref() {
++                Some(mac) => {
++                    let parsed = bluetooth::parse_valid_mac(mac)
++                        .ok_or_else(|| anyhow::anyhow!("not a Bluetooth address"))?;
++                    Some(bluetooth::format_mac(parsed))
++                }
++                None => None,
++            };
++            let result =
++                bluetooth::restore_with_mac_here(target.as_deref(), bluetooth_keys(req.saved));
++            mio_helper::reply(result)
++        }),
+         STICK_EJECT => mio_helper::args(args).and_then(|s: Stick| {
+             the_stick(&s.mount)?;
+             s.eject_here()?;
+diff --git a/crates/ui-state/src/settings.rs b/crates/ui-state/src/settings.rs
+index 1e06c9b..65f63b8 100644
+--- a/crates/ui-state/src/settings.rs
++++ b/crates/ui-state/src/settings.rs
+@@ -63,6 +63,10 @@ mod tests {
+         powered: false,
+         searching: false,
+         busy: false,
++        cross_pc: false,
++        cross_pc_available: false,
++        cross_pc_busy: false,
++        cross_pc_error: None,
+         paired: Vec::new(),
+         found: Vec::new(),
+         firmware_missing: String::new(),
+@@ -1525,6 +1529,7 @@ mod tests {
+                 Item::PadPaired(0),
+                 Item::PadScan,
+                 Item::BtRefresh,
++                Item::BtCrossPc,
+                 Item::PadFound(0)
+             ]
+         );
+@@ -1543,6 +1548,7 @@ mod tests {
+         );
+         assert_eq!(group.rows[1].title, "Searching for devices");
+         assert_eq!(group.rows[2].button, "Refresh");
++        assert_eq!(group.rows[3].title, "Cross-PC Bluetooth");
+         assert_eq!(page.groups[3].rows[0].trailing_icon, "loader-circle");
+         assert_eq!(
+             state.activate(4, &mut prefs),
+@@ -1560,9 +1566,100 @@ mod tests {
+             state.activate(7, &mut prefs),
+             Some(Outcome::Bluetooth(BtPick::Refresh))
+         );
++        assert_eq!(state.activate(8, &mut prefs), None);
+         assert_eq!(
+-            state.activate(8, &mut prefs),
++            state.activate(9, &mut prefs),
+             Some(Outcome::Bluetooth(BtPick::PadFound(0)))
+         );
+     }
++
++    #[test]
++    fn cross_pc_bluetooth_switch_defaults_off_and_locks_when_unavailable_or_busy() {
++        let mut prefs = Prefs::default();
++        let mut state = SettingsState::new(false, true);
++        let sound = Category::ALL
++            .iter()
++            .position(|c| *c == Category::Sound)
++            .unwrap();
++        state.select_category(sound);
++
++        let off_bt = BtView {
++            present: true,
++            powered: true,
++            cross_pc: false,
++            cross_pc_available: true,
++            ..NO_BT.clone()
++        };
++        let page = state.page(&SettingsView {
++            bluetooth: &off_bt,
++            ..view(&prefs, &[])
++        });
++        let row = page
++            .groups
++            .iter()
++            .find(|g| g.title == "Bluetooth")
++            .unwrap()
++            .rows
++            .iter()
++            .find(|r| r.title == "Cross-PC Bluetooth")
++            .unwrap();
++        assert_eq!(
++            (row.title.as_str(), row.switch, row.locked, row.accent),
++            ("Cross-PC Bluetooth", Some(false), false, false)
++        );
++        assert_eq!(
++            state.activate(row.id, &mut prefs),
++            Some(Outcome::Bluetooth(BtPick::CrossPc))
++        );
++
++        let on_bt = BtView {
++            cross_pc: true,
++            ..off_bt.clone()
++        };
++        let page = state.page(&SettingsView {
++            bluetooth: &on_bt,
++            ..view(&prefs, &[])
++        });
++        let row = page
++            .groups
++            .iter()
++            .find(|g| g.title == "Bluetooth")
++            .unwrap()
++            .rows
++            .iter()
++            .find(|r| r.title == "Cross-PC Bluetooth")
++            .unwrap();
++        assert_eq!(
++            (row.switch, row.sub.as_str(), row.accent, row.locked),
++            (
++                Some(true),
++                "Same address and pairings on every PC",
++                true,
++                false
++            )
++        );
++
++        let busy_bt = BtView {
++            cross_pc_busy: true,
++            ..on_bt
++        };
++        let page = state.page(&SettingsView {
++            bluetooth: &busy_bt,
++            ..view(&prefs, &[])
++        });
++        let row = page
++            .groups
++            .iter()
++            .find(|g| g.title == "Bluetooth")
++            .unwrap()
++            .rows
++            .iter()
++            .find(|r| r.title == "Cross-PC Bluetooth")
++            .unwrap();
++        assert_eq!(
++            (row.sub.as_str(), row.trailing_icon, row.locked),
++            ("Switching...", "loader-circle", true)
++        );
++        assert_eq!(state.activate(row.id, &mut prefs), None);
++    }
+ }
+diff --git a/crates/ui-state/src/settings/activate.rs b/crates/ui-state/src/settings/activate.rs
+index 429ffeb..00b838e 100644
+--- a/crates/ui-state/src/settings/activate.rs
++++ b/crates/ui-state/src/settings/activate.rs
+@@ -121,6 +121,13 @@ impl SettingsState {
+             Item::DevPaired(i) => Some(Outcome::Action(Action::ForgetPairing(i))),
+             Item::BtRadio => Some(Outcome::Bluetooth(BtPick::Radio)),
+             Item::BtRefresh => Some(Outcome::Bluetooth(BtPick::Refresh)),
++            Item::BtCrossPc => self
++                .switches
++                .get(index)
++                .copied()
++                .flatten()
++                .is_some()
++                .then_some(Outcome::Bluetooth(BtPick::CrossPc)),
+             Item::BtPaired(i) => Some(Outcome::Bluetooth(BtPick::Paired(i))),
+             Item::BtFound(i) => Some(Outcome::Bluetooth(BtPick::Found(i))),
+             Item::PadPaired(i) => Some(Outcome::Bluetooth(BtPick::Pad(i))),
+diff --git a/crates/ui-state/src/settings/items.rs b/crates/ui-state/src/settings/items.rs
+index 8a24dc9..b13cd6a 100644
+--- a/crates/ui-state/src/settings/items.rs
++++ b/crates/ui-state/src/settings/items.rs
+@@ -87,6 +87,7 @@ pub enum Item {
+     BtRadio,
+     BtRefresh,
+     BtMissing,
++    BtCrossPc,
+     DevButtons,
+     DevButton(usize),
+     DevDelay,
+@@ -202,6 +203,7 @@ pub struct PadPage {
+ pub enum BtPick {
+     Radio,
+     Refresh,
++    CrossPc,
+     Paired(usize),
+     Found(usize),
+     Scan,
+@@ -231,6 +233,10 @@ pub struct BtView {
+     pub powered: bool,
+     pub searching: bool,
+     pub busy: bool,
++    pub cross_pc: bool,
++    pub cross_pc_available: bool,
++    pub cross_pc_busy: bool,
++    pub cross_pc_error: Option<String>,
+     pub paired: Vec<BtRow>,
+     pub found: Vec<BtRow>,
+     pub firmware_missing: String,
+diff --git a/crates/ui-state/src/settings/page.rs b/crates/ui-state/src/settings/page.rs
+index f9a89df..90323d1 100644
+--- a/crates/ui-state/src/settings/page.rs
++++ b/crates/ui-state/src/settings/page.rs
+@@ -72,7 +72,11 @@ fn groups_of(state: &SettingsState, view: &SettingsView) -> Vec<(&'static str, V
+             ),
+             (
+                 "Bluetooth",
+-                bt_header.into_iter().chain(bt_refresh).collect(),
++                bt_header
++                    .into_iter()
++                    .chain(bt_refresh)
++                    .chain(bluetooth.present.then_some(Item::BtCrossPc))
++                    .collect(),
+             ),
+             (
+                 "Paired",
+@@ -173,6 +177,7 @@ fn groups_of(state: &SettingsState, view: &SettingsView) -> Vec<(&'static str, V
+                     .chain((0..view.pads.paired.len()).map(Item::PadPaired))
+                     .chain((bluetooth.present || !bt_missing).then_some(Item::PadScan))
+                     .chain(bt_refresh)
++                    .chain(bluetooth.present.then_some(Item::BtCrossPc))
+                     .collect(),
+             ),
+             (
+@@ -735,6 +740,34 @@ impl SettingsState {
+                 "bluetooth-off",
+                 "Bluetooth firmware missing for this adapter",
+             ),
++            Item::BtCrossPc => {
++                let bt = view.bluetooth;
++                let sub = if bt.cross_pc_busy {
++                    "Switching...".into()
++                } else if let Some(err) = &bt.cross_pc_error {
++                    err.clone()
++                } else if !bt.cross_pc_available {
++                    "Needs saved data on the stick".into()
++                } else if bt.cross_pc {
++                    "Same address and pairings on every PC".into()
++                } else {
++                    "Auto-connect paired devices on other PCs".into()
++                };
++                PageRow {
++                    icon: "monitor",
++                    accent: bt.cross_pc && bt.cross_pc_error.is_none(),
++                    title: "Cross-PC Bluetooth".into(),
++                    sub,
++                    switch: Some(bt.cross_pc),
++                    trailing_icon: if bt.cross_pc_busy {
++                        "loader-circle"
++                    } else {
++                        ""
++                    },
++                    locked: bt.cross_pc_busy || !bt.cross_pc_available,
++                    ..row
++                }
++            }
+             Item::DevButtons
+             | Item::DevButton(_)
+             | Item::DevDelay
+diff --git a/crates/ui/src/app/bluetooth.rs b/crates/ui/src/app/bluetooth.rs
+index 33e8562..cb6f681 100644
+--- a/crates/ui/src/app/bluetooth.rs
++++ b/crates/ui/src/app/bluetooth.rs
+@@ -1,9 +1,11 @@
+ pub(super) mod entry;
+ 
+-use std::collections::{HashMap, HashSet};
++use std::collections::{BTreeMap, HashMap, HashSet};
++use std::sync::atomic::Ordering;
+ use std::time::Duration;
+ 
+-use mio_system::bluetooth::{self, Bluetooth, Device, DeviceKind, Event, Snapshot};
++use mio_store::{Salt, SharedBluetooth, SharedBluetoothData};
++use mio_system::bluetooth::{self, Bluetooth, Device, DeviceKind, Event, RestoreResult, Snapshot};
+ use mio_system::keys::KeySource;
+ use slint::{Timer, TimerMode};
+ 
+@@ -40,6 +42,11 @@ pub(super) struct BtState {
+     checked_adapters: HashSet<String>,
+     awaiting_first_adapter: bool,
+     restoring: bool,
++    cross_pc: bool,
++    cross_pc_busy: bool,
++    cross_pc_error: Option<String>,
++    cross_pc_token: u64,
++    shared_data: SharedBluetoothData,
+ }
+ 
+ const PASSKEY: &str = "bt-passkey";
+@@ -88,31 +95,92 @@ fn link_key(info: &str) -> &str {
+ }
+ 
+ impl App {
++    fn has_shared_bt(&self) -> bool {
++        self.data.on_stick()
++            && self.stick_attached.load(Ordering::Acquire)
++            && self
++                .stick
++                .as_ref()
++                .and_then(|s| s.id.as_deref())
++                .is_some_and(|id| id.len() == std::mem::size_of::<Salt>())
++    }
++
++    fn shared_bt(&self) -> Option<SharedBluetooth> {
++        if !self.data.on_stick() || !self.stick_attached.load(Ordering::Acquire) {
++            return None;
++        }
++        let stick = self.stick.as_ref()?;
++        let salt: Salt = stick.id.as_deref()?.try_into().ok()?;
++        Some(SharedBluetooth::new(&stick.mount.join("mio"), &salt))
++    }
++
++    fn bt_restore_payload(&self) -> (Option<String>, Vec<(String, String)>) {
++        let mut merged: BTreeMap<String, String> = self
++            .store
++            .settings_with_prefix("bt.")
++            .unwrap_or_default()
++            .into_iter()
++            .collect();
++        if self.btstate.cross_pc
++            && let Some(shared) = self.shared_bt()
++        {
++            for (k, v) in &self.btstate.shared_data.keys {
++                merged.insert(k.clone(), v.clone());
++            }
++            return (Some(shared.mac().to_owned()), merged.into_iter().collect());
++        }
++        (None, merged.into_iter().collect())
++    }
++
++    fn spawn_bt_restore(
++        target_mac: Option<String>,
++        saved: Vec<(String, String)>,
++        wait: Duration,
++        on_done: impl FnOnce(&mut App, RestoreResult) + Send + 'static,
++    ) {
++        std::thread::spawn(move || {
++            let result = bluetooth::restore_with_mac(target_mac.as_deref(), saved);
++            if result.restarted {
++                bluetooth::wait_ready(&mio_system::Cancel::new(), wait);
++            }
++            post(move |app| on_done(app, result));
++        });
++    }
++
+     pub(super) fn init_bluetooth(&mut self) {
+         self.btstate.buttons = buttons::load(&*self.store);
+         if !cfg!(target_os = "linux") || !bluetooth::adapter_present() {
+             return;
+         }
+-        self.btstate.radio_on = self
+-            .store
+-            .setting(RADIO)
+-            .ok()
+-            .flatten()
+-            .is_some_and(|v| v == "on");
+-        let saved = self.store.settings_with_prefix("bt.").unwrap_or_default();
++        if let Some(shared) = self.shared_bt() {
++            match shared.load() {
++                Ok(data) => self.btstate.shared_data = data,
++                Err(e) => eprintln!("mio: cannot read shared Bluetooth state: {e:#}"),
++            }
++        }
++        self.btstate.cross_pc = self.btstate.shared_data.enabled;
++        self.btstate.radio_on = match self.store.setting(RADIO).ok().flatten().as_deref() {
++            Some("on") => true,
++            Some(_) => false,
++            None => self.btstate.cross_pc && !self.btstate.shared_data.keys.is_empty(),
++        };
++        let (target_mac, saved) = self.bt_restore_payload();
+         self.btstate.saved = saved
+             .iter()
+             .map(|(k, v)| (k.clone(), link_key(v).to_owned()))
+             .collect();
+-        std::thread::spawn(move || {
+-            if bluetooth::restore_keys(saved) {
+-                bluetooth::wait_ready(
+-                    &mio_system::Cancel::new(),
+-                    std::time::Duration::from_millis(800),
+-                );
+-            }
+-            post(App::start_bluetooth);
+-        });
++        Self::spawn_bt_restore(
++            target_mac,
++            saved,
++            Duration::from_millis(1200),
++            App::bt_boot_done,
++        );
++    }
++
++    fn bt_boot_done(&mut self, result: RestoreResult) {
++        self.btstate.cross_pc_error = result.target_error;
++        self.start_bluetooth();
++        self.sync_bt_ui();
+     }
+ 
+     fn start_bluetooth(&mut self) {
+@@ -123,22 +191,19 @@ impl App {
+     fn restore_bt_adapter(&mut self) {
+         self.btstate.restoring = true;
+         self.bt_discovery();
+-        let saved = self.store.settings_with_prefix("bt.").unwrap_or_default();
+-        std::thread::spawn(move || {
+-            let restarted = bluetooth::restore_keys(saved);
+-            if restarted {
+-                bluetooth::wait_ready(
+-                    &mio_system::Cancel::new(),
+-                    std::time::Duration::from_millis(800),
+-                );
+-            }
+-            post(move |app| app.bt_restored(restarted));
+-        });
++        let (target_mac, saved) = self.bt_restore_payload();
++        Self::spawn_bt_restore(
++            target_mac,
++            saved,
++            Duration::from_millis(1200),
++            App::bt_restored,
++        );
+     }
+ 
+-    fn bt_restored(&mut self, restarted: bool) {
++    fn bt_restored(&mut self, result: RestoreResult) {
+         self.btstate.restoring = false;
+-        if restarted {
++        self.btstate.cross_pc_error = result.target_error;
++        if result.restarted {
+             self.btstate.bt = None;
+             self.start_bluetooth();
+             return;
+@@ -356,16 +421,36 @@ impl App {
+     }
+ 
+     fn store_bt_keys(&mut self, adapter: &str, keys: Vec<(String, String)>) {
++        let shared = self
++            .btstate
++            .cross_pc
++            .then(|| self.shared_bt())
++            .flatten()
++            .filter(|s| s.mac().eq_ignore_ascii_case(adapter));
++        let mut shared_dirty = false;
+         for (address, info) in keys {
+             let key = bluetooth::saved_key(adapter, &address);
+             let link = link_key(&info);
+             if link.is_empty() || self.btstate.saved.get(&key).map(String::as_str) == Some(link) {
+                 continue;
+             }
+-            if self.store.set_setting(&key, &info).is_ok() {
++            if shared.is_some() {
++                self.btstate
++                    .shared_data
++                    .keys
++                    .insert(key.clone(), info.clone());
++                self.btstate.saved.insert(key, link.to_owned());
++                shared_dirty = true;
++            } else if self.store.set_setting(&key, &info).is_ok() {
+                 self.btstate.saved.insert(key, link.to_owned());
+             }
+         }
++        if shared_dirty && let Some(shared) = shared {
++            self.persisted(
++                "shared Bluetooth pairings",
++                shared.save(&self.btstate.shared_data),
++            );
++        }
+     }
+ 
+     pub(super) fn bt_page_open(&self) -> bool {
+@@ -436,7 +521,7 @@ impl App {
+         pads_view(
+             &s.snap,
+             &s.links,
+-            s.bt.is_some() && s.snap.adapter.is_some(),
++            s.cross_pc_busy || s.restoring || (s.bt.is_some() && s.snap.adapter.is_some()),
+             s.pad_list,
+         )
+     }
+@@ -554,10 +639,14 @@ impl App {
+             })
+             .collect();
+         BtView {
+-            present: s.bt.is_some() && s.snap.adapter.is_some(),
++            present: s.cross_pc_busy || s.restoring || (s.bt.is_some() && s.snap.adapter.is_some()),
+             powered: s.snap.powered,
+             searching: s.snap.discovering,
+             busy: s.links.busy(),
++            cross_pc: s.cross_pc,
++            cross_pc_available: self.has_shared_bt(),
++            cross_pc_busy: s.cross_pc_busy,
++            cross_pc_error: s.cross_pc_error.clone(),
+             paired,
+             found,
+             firmware_missing: s.firmware_missing.clone().unwrap_or_default(),
+@@ -604,7 +693,7 @@ impl App {
+     }
+ 
+     pub(super) fn bt_pick(&mut self, pick: BtPick) {
+-        if self.btstate.bt.is_none() {
++        if self.btstate.cross_pc_busy || self.btstate.restoring || self.btstate.bt.is_none() {
+             return;
+         }
+         match pick {
+@@ -622,6 +711,10 @@ impl App {
+                     bt.refresh();
+                 }
+             }
++            BtPick::CrossPc => {
++                self.toggle_cross_pc();
++                return;
++            }
+             BtPick::Paired(i) => {
+                 if let Some(address) = self.bt_devices(true).get(i).map(|d| d.address.clone()) {
+                     self.open_bt_device(address);
+@@ -669,6 +762,91 @@ impl App {
+         self.sync_bt_ui();
+     }
+ 
++    fn toggle_cross_pc(&mut self) {
++        if self.btstate.cross_pc_busy || self.btstate.restoring {
++            return;
++        }
++        let Some(shared) = self.shared_bt() else {
++            return;
++        };
++        let next = !self.btstate.cross_pc;
++        let mut updated = self.btstate.shared_data.clone();
++        updated.enabled = next;
++        if let Err(e) = shared.save(&updated) {
++            eprintln!("mio: cannot save shared Bluetooth setting: {e:#}");
++            self.push_toast(Toast::new(
++                ToastKind::Warn,
++                "bluetooth",
++                "Couldn't save Cross-PC Bluetooth setting",
++            ));
++            return;
++        }
++        self.btstate.shared_data = updated;
++        self.btstate.cross_pc = next;
++        self.btstate.cross_pc_busy = true;
++        self.btstate.cross_pc_error = None;
++        self.btstate.restoring = true;
++        self.btstate.cross_pc_token = self.btstate.cross_pc_token.wrapping_add(1);
++        let token = self.btstate.cross_pc_token;
++
++        self.close_bt_device();
++        self.btstate.bt = None;
++        self.btstate.links = Pairing::default();
++        self.btstate.scanning = false;
++        self.btstate.scan_tick = 0;
++        self.btstate.timer.stop();
++        self.btstate.pad_list = false;
++        self.btstate.checked_adapters.clear();
++        let (target_mac, saved) = self.bt_restore_payload();
++        self.btstate.saved = saved
++            .iter()
++            .map(|(k, v)| (k.clone(), link_key(v).to_owned()))
++            .collect();
++        self.sync_bt_ui();
++
++        Self::spawn_bt_restore(
++            target_mac,
++            saved,
++            Duration::from_secs(3),
++            move |app, result| app.bt_cross_pc_done(token, next, result),
++        );
++    }
++
++    fn bt_cross_pc_done(&mut self, token: u64, enabled: bool, result: RestoreResult) {
++        if token != self.btstate.cross_pc_token {
++            return;
++        }
++        self.btstate.cross_pc_busy = false;
++        self.btstate.restoring = false;
++        self.btstate.cross_pc_error = result.target_error.clone();
++        if enabled {
++            if let Some(err) = result.target_error {
++                self.push_toast(
++                    Toast::new(
++                        ToastKind::Warn,
++                        "bluetooth",
++                        "Cross-PC Bluetooth unavailable on this PC",
++                    )
++                    .body(err),
++                );
++            } else {
++                self.push_toast(Toast::new(
++                    ToastKind::Info,
++                    "bluetooth",
++                    "Cross-PC Bluetooth on",
++                ));
++            }
++        } else {
++            self.push_toast(Toast::new(
++                ToastKind::Info,
++                "bluetooth",
++                "Cross-PC Bluetooth off",
++            ));
++        }
++        self.start_bluetooth();
++        self.sync_bt_ui();
++    }
++
+     pub(super) fn bt_forget_paired(&mut self, index: usize) {
+         if let Some(address) = self.bt_devices(true).get(index).map(|d| d.address.clone()) {
+             self.bt_forget(&address);
+@@ -681,6 +859,14 @@ impl App {
+         if let Some(adapter) = self.btstate.snap.adapter.clone() {
+             let key = bluetooth::saved_key(&adapter, address);
+             let _ = self.store.remove_setting(&key);
++            if self.btstate.shared_data.keys.remove(&key).is_some()
++                && let Some(shared) = self.shared_bt()
++            {
++                self.persisted(
++                    "shared Bluetooth pairings",
++                    shared.save(&self.btstate.shared_data),
++                );
++            }
+             self.btstate.saved.remove(&key);
+         }
+         let name = self
+-- 
+2.56.1
+

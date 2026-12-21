@@ -1,0 +1,52 @@
+From b69db05d7a7529b37316fc68d0e2d995f0861733 Mon Sep 17 00:00:00 2001
+From: Blu-Tiger <65156144+Blu-Tiger@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:04:14 +0100
+Subject: [PATCH 4/7] fix(gpu): add mesa-vulkan-drivers and software renderer
+ fallback
+
+---
+ image/mkosi.conf                           | 1 +
+ image/mkosi.extra/usr/local/bin/mio-player | 8 ++++++++
+ 2 files changed, 9 insertions(+)
+
+diff --git a/image/mkosi.conf b/image/mkosi.conf
+index 5fc43aa..cda5f48 100644
+--- a/image/mkosi.conf
++++ b/image/mkosi.conf
+@@ -53,6 +53,7 @@ Packages=
+         libegl-mesa0
+         libgles2
+         libwayland-egl1
++        mesa-vulkan-drivers
+         libmpv2
+         pipewire
+         wireplumber
+diff --git a/image/mkosi.extra/usr/local/bin/mio-player b/image/mkosi.extra/usr/local/bin/mio-player
+index f587e3e..294e87d 100755
+--- a/image/mkosi.extra/usr/local/bin/mio-player
++++ b/image/mkosi.extra/usr/local/bin/mio-player
+@@ -57,6 +57,7 @@ run_app() {
+ 
+ run_until_quit() {
+ 	fails=0
++	sw_fallback=0
+ 	while :; do
+ 		if [ -f "$RUN/player.log" ] && [ "$(wc -c <"$RUN/player.log" 2>/dev/null || echo 0)" -gt 8388608 ]; then
+ 			tail -c 262144 "$RUN/player.log" >"$RUN/player.log.tmp" 2>/dev/null && mv -f "$RUN/player.log.tmp" "$RUN/player.log"
+@@ -75,6 +76,13 @@ run_until_quit() {
+ 		*)
+ 			fails=$((fails + 1))
+ 			tail -n 5 "$RUN/player.log" | sed 's/^/MIO: PLAYER_LOG /'
++			if [ "$sw_fallback" = 0 ] && tail -n 20 "$RUN/player.log" 2>/dev/null | grep -qE 'Unable to create the wlroots renderer|Could not initialize renderer|Failed to initialize EGL|Failed to initialize output rendering'; then
++				sw_fallback=1
++				fails=0
++				say "PLAYER_FALLBACK retrying with software renderer"
++				export WLR_RENDERER_ALLOW_SOFTWARE=1 WLR_RENDERER=pixman LIBGL_ALWAYS_SOFTWARE=1
++				continue
++			fi
+ 			if [ "$fails" -ge 3 ]; then
+ 				fails=0
+ 				mio-crashed "$RUN/player.log"
+-- 
+2.56.1
+
