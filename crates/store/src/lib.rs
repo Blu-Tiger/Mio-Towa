@@ -1,3 +1,4 @@
+mod bt_shared;
 mod common;
 pub mod crypt;
 pub mod devmode;
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use mio_core::media::MediaKey;
 
+pub use bt_shared::{SharedBluetooth, SharedBluetoothData, format_shared_mac, shared_mac};
 pub use common::CommonCache;
 pub use crypt::{DeviceKeys, Salt, derive, load_or_create_salt};
 pub use file::{FileStore, out_of_space, rekey};

@@ -44,6 +44,10 @@ pub fn parse_mac(s: &str) -> Option<[u8; 6]> {
     Some(out)
 }
 
+pub fn parse_valid_mac(s: &str) -> Option<[u8; 6]> {
+    parse_mac(s).filter(|m| *m != [0u8; 6] && *m != [0xFFu8; 6])
+}
+
 pub fn format_mac(mac: [u8; 6]) -> String {
     format!(
         "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
@@ -164,11 +168,59 @@ fn parse_controller_info(payload: &[u8]) -> Option<([u8; 6], bool)> {
 }
 
 #[cfg(any(target_os = "linux", test))]
+fn hw_marker_path(dir: &Path, index: u16) -> PathBuf {
+    dir.join(format!("hw-hci{index}"))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn remember_hw_mac(dir: &Path, index: u16, current: [u8; 6]) -> [u8; 6] {
+    let path = hw_marker_path(dir, index);
+    if let Ok(text) = std::fs::read_to_string(&path)
+        && let Some(parsed) = parse_mac(text.trim())
+    {
+        return parsed;
+    }
+    if std::fs::create_dir_all(dir).is_ok() {
+        let _ = std::fs::write(&path, format!("{}\n", format_mac(current)));
+    }
+    current
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn target_for_controller(
+    real: [u8; 6],
+    is_primary: bool,
+    target_override: Option<[u8; 6]>,
+    saved: &[(String, String)],
+) -> [u8; 6] {
+    if is_primary && let Some(override_mac) = target_override {
+        return override_mac;
+    }
+    let real_str = format_mac(real);
+    let has_saved_for_real = saved.iter().any(|(name, _)| {
+        key_parts(name).is_some_and(|(adapter, _)| adapter.eq_ignore_ascii_case(&real_str))
+    });
+    if has_saved_for_real {
+        real
+    } else {
+        spoof_mac(real)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct SpoofOutcome {
+    pub changed: bool,
+    pub stopped_service: bool,
+    pub applied_target: bool,
+    pub target_error: Option<String>,
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn marker_path(dir: &Path, address: &str) -> PathBuf {
     dir.join(address.replace(':', "-"))
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 fn should_spoof(current: &str, saved: &[(String, String)], marker_dir: &Path) -> bool {
     if marker_path(marker_dir, current).exists() {
         return false;
@@ -222,9 +274,9 @@ mod linux {
 
     use super::{
         MARKER_DIR, MGMT_INDEX_NONE, MGMT_OP_READ_INDEX_LIST, MGMT_OP_READ_INFO,
-        MGMT_OP_SET_POWERED, MGMT_OP_SET_PUBLIC_ADDRESS, decode_reply, encode_cmd, format_mac,
-        parse_controller_info, parse_index_list, record_spoofed, should_spoof, spoof_mac,
-        status_name, to_mgmt_bdaddr,
+        MGMT_OP_SET_POWERED, MGMT_OP_SET_PUBLIC_ADDRESS, SpoofOutcome, decode_reply, encode_cmd,
+        format_mac, parse_controller_info, parse_index_list, parse_valid_mac, record_spoofed,
+        remember_hw_mac, status_name, target_for_controller, to_mgmt_bdaddr,
     };
 
     const AF_BLUETOOTH: libc::c_int = 31;
@@ -363,78 +415,177 @@ mod linux {
         }
     }
 
-    pub(super) fn spoof_adapters(saved: &[(String, String)]) -> bool {
+    fn user_error(err: &MgmtError) -> String {
+        match err {
+            MgmtError::Status(0x0c) => {
+                "This Bluetooth adapter does not support MAC spoofing".to_owned()
+            }
+            MgmtError::Status(0x12) => "Bluetooth is blocked by a hardware switch".to_owned(),
+            MgmtError::Status(0x14) => "Changing the Bluetooth MAC requires root".to_owned(),
+            other => format!("Could not set Bluetooth MAC ({other})"),
+        }
+    }
+
+    pub(super) fn spoof_adapters(
+        saved: &[(String, String)],
+        target_mac: Option<&str>,
+    ) -> SpoofOutcome {
+        let target_override = target_mac.and_then(parse_valid_mac);
         let sock = match MgmtSocket::open() {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("mio: bluetooth: cannot open MGMT socket for MAC spoofing: {e}");
-                return false;
+                return SpoofOutcome {
+                    target_error: target_override
+                        .map(|_| "Cannot access Bluetooth management socket".to_owned()),
+                    ..SpoofOutcome::default()
+                };
             }
         };
-        let indices = match sock.call(MGMT_OP_READ_INDEX_LIST, MGMT_INDEX_NONE, &[]) {
+        let mut indices = match sock.call(MGMT_OP_READ_INDEX_LIST, MGMT_INDEX_NONE, &[]) {
             Ok(data) => parse_index_list(&data),
             Err(e) => {
                 eprintln!("mio: bluetooth: cannot list adapters for MAC spoofing: {e}");
-                return false;
+                return SpoofOutcome {
+                    target_error: target_override
+                        .map(|_| "Cannot list Bluetooth adapters".to_owned()),
+                    ..SpoofOutcome::default()
+                };
             }
         };
+        indices.sort_unstable();
+        if indices.is_empty() {
+            return SpoofOutcome {
+                target_error: target_override.map(|_| "No Bluetooth adapter found".to_owned()),
+                ..SpoofOutcome::default()
+            };
+        }
 
         let marker_dir = Path::new(MARKER_DIR);
-        let mut changed = false;
-        for index in indices {
+        let mut outcome = SpoofOutcome::default();
+        for (pos, index) in indices.into_iter().enumerate() {
+            let is_primary = pos == 0;
             let info = match sock.call(MGMT_OP_READ_INFO, index, &[]) {
                 Ok(data) => data,
                 Err(e) => {
                     eprintln!("mio: bluetooth: cannot read hci{index} info: {e}");
+                    if is_primary && target_override.is_some() {
+                        outcome.target_error = Some(user_error(&e));
+                    }
                     continue;
                 }
             };
             let Some((current_bytes, was_powered)) = parse_controller_info(&info) else {
                 continue;
             };
-            let current = format_mac(current_bytes);
-            if !should_spoof(&current, saved, marker_dir) {
+            let real_bytes = remember_hw_mac(marker_dir, index, current_bytes);
+            let target_bytes =
+                target_for_controller(real_bytes, is_primary, target_override, saved);
+            if current_bytes == target_bytes {
+                if is_primary && target_override.is_some() {
+                    outcome.applied_target = true;
+                }
                 continue;
             }
 
-            let target_bytes = spoof_mac(current_bytes);
+            let current = format_mac(current_bytes);
             let target = format_mac(target_bytes);
+
+            if !outcome.stopped_service {
+                let was_active = std::process::Command::new("systemctl")
+                    .args(["is-active", "--quiet", "bluetooth.service"])
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if was_active {
+                    let _ = std::process::Command::new("systemctl")
+                        .args(["stop", "bluetooth.service"])
+                        .status();
+                    outcome.stopped_service = true;
+                }
+            }
 
             if was_powered && let Err(e) = sock.call(MGMT_OP_SET_POWERED, index, &[0]) {
                 eprintln!(
                     "mio: bluetooth: cannot power off hci{index} ({current}) for MAC spoofing: {e}"
                 );
+                if is_primary && target_override.is_some() {
+                    outcome.target_error = Some(user_error(&e));
+                }
                 continue;
             }
 
             let bdaddr = to_mgmt_bdaddr(target_bytes);
             match sock.call(MGMT_OP_SET_PUBLIC_ADDRESS, index, &bdaddr) {
                 Ok(_) => {
-                    record_spoofed(marker_dir, &target);
-                    eprintln!("mio: bluetooth: spoofed hci{index} address {current} -> {target}");
-                    changed = true;
+                    // Power on once so the kernel commits hdev->set_bdaddr to the
+                    // hardware and updates hdev->bdaddr before bluetoothd starts.
+                    let mut verified = true;
+                    match sock.call(MGMT_OP_SET_POWERED, index, &[1]) {
+                        Ok(_) => {
+                            if let Ok(after_data) = sock.call(MGMT_OP_READ_INFO, index, &[])
+                                && let Some((after_bytes, _)) = parse_controller_info(&after_data)
+                                && after_bytes != target_bytes
+                            {
+                                verified = false;
+                                let actual = format_mac(after_bytes);
+                                eprintln!(
+                                    "mio: bluetooth: hci{index} kept address {actual} instead of {target}"
+                                );
+                                if is_primary && target_override.is_some() {
+                                    outcome.target_error = Some(
+                                        "This Bluetooth adapter does not support MAC spoofing"
+                                            .to_owned(),
+                                    );
+                                }
+                            }
+                            if !was_powered {
+                                let _ = sock.call(MGMT_OP_SET_POWERED, index, &[0]);
+                            }
+                        }
+                        Err(MgmtError::Status(0x12)) => {
+                            // RF-killed while radio is off; public_addr is queued for next power-on.
+                        }
+                        Err(e) => {
+                            eprintln!(
+                                "mio: bluetooth: cannot verify spoofed address on hci{index}: {e}"
+                            );
+                        }
+                    }
+                    if verified {
+                        record_spoofed(marker_dir, &target);
+                        eprintln!(
+                            "mio: bluetooth: spoofed hci{index} address {current} -> {target}"
+                        );
+                        outcome.changed = true;
+                        if is_primary && target_override.is_some() {
+                            outcome.applied_target = true;
+                        }
+                    }
                 }
                 Err(e) => {
                     eprintln!(
                         "mio: bluetooth: hci{index} ({current}) does not support MAC spoofing ({e}); keeping hardware address"
                     );
+                    if is_primary && target_override.is_some() {
+                        outcome.target_error = Some(user_error(&e));
+                    }
                     if was_powered {
                         let _ = sock.call(MGMT_OP_SET_POWERED, index, &[1]);
                     }
                 }
             }
         }
-        changed
+        outcome
     }
 }
 
-pub(super) fn spoof_adapters(saved: &[(String, String)]) -> bool {
+pub(super) fn spoof_adapters(saved: &[(String, String)], target_mac: Option<&str>) -> SpoofOutcome {
     #[cfg(target_os = "linux")]
-    return linux::spoof_adapters(saved);
+    return linux::spoof_adapters(saved, target_mac);
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = saved;
-        false
+        let _ = (saved, target_mac);
+        SpoofOutcome::default()
     }
 }
 
@@ -554,5 +705,33 @@ mod tests {
         // Already spoofed in this boot (marker exists) -> do not double-spoof
         record_spoofed(dir.path(), &spoofed);
         assert!(!should_spoof(&spoofed, &[], dir.path()));
+    }
+
+    #[test]
+    fn hw_mac_is_recorded_once_and_target_switches_cleanly_between_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
+        let per_pc = spoof_mac(real);
+        let shared = [0x02, 0x42, 0x42, 0x42, 0x42, 0x42];
+
+        // First call records the real hardware MAC; later calls with spoofed MAC still return real.
+        assert_eq!(remember_hw_mac(dir.path(), 0, real), real);
+        assert_eq!(remember_hw_mac(dir.path(), 0, shared), real);
+        assert_eq!(remember_hw_mac(dir.path(), 0, per_pc), real);
+
+        // Cross-PC ON -> primary gets shared MAC, secondary keeps per-PC spoof.
+        assert_eq!(target_for_controller(real, true, Some(shared), &[]), shared);
+        assert_eq!(
+            target_for_controller(real, false, Some(shared), &[]),
+            per_pc
+        );
+
+        // Cross-PC OFF -> switches back to per-PC spoof (or real if legacy keys exist).
+        assert_eq!(target_for_controller(real, true, None, &[]), per_pc);
+        let legacy = vec![(
+            format!("bt.{}/11:22:33:44:55:66", format_mac(real)),
+            "info".into(),
+        )];
+        assert_eq!(target_for_controller(real, true, None, &legacy), real);
     }
 }

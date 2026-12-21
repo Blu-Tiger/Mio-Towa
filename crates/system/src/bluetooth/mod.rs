@@ -2,10 +2,17 @@
 mod bluez;
 mod mgmt;
 
-pub use mgmt::{format_mac, parse_mac, spoof_mac};
+pub use mgmt::{format_mac, parse_mac, parse_valid_mac, spoof_mac};
 
 pub const KEYS_DIR: &str = "/var/lib/bluetooth";
 const A2DP_SINK_UUID: &str = "0000110b-0000-1000-8000-00805f9b34fb";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RestoreResult {
+    pub restarted: bool,
+    pub applied_target: bool,
+    pub target_error: Option<String>,
+}
 
 pub fn restore_keys(saved: Vec<(String, String)>) -> bool {
     if mio_helper::remote() {
@@ -18,14 +25,47 @@ pub fn restore_keys(saved: Vec<(String, String)>) -> bool {
 }
 
 pub fn restore_keys_here(saved: Vec<(String, String)>) -> bool {
-    let spoofed = mgmt::spoof_adapters(&saved);
+    restore_with_mac_here(None, saved).restarted
+}
+
+pub fn restore_with_mac(target_mac: Option<&str>, saved: Vec<(String, String)>) -> RestoreResult {
+    if mio_helper::remote() {
+        let req = crate::privileged::BtRestoreRequest {
+            target_mac: target_mac.map(str::to_owned),
+            saved,
+        };
+        return mio_helper::call(crate::privileged::BT_RESTORE_MAC, &req).unwrap_or_else(|e| {
+            eprintln!("mio: cannot apply Bluetooth adapter state: {e:#}");
+            RestoreResult {
+                target_error: target_mac.map(|_| format!("{e:#}")),
+                ..RestoreResult::default()
+            }
+        });
+    }
+    restore_with_mac_here(target_mac, saved)
+}
+
+pub fn restore_with_mac_here(
+    target_mac: Option<&str>,
+    saved: Vec<(String, String)>,
+) -> RestoreResult {
+    let outcome = mgmt::spoof_adapters(&saved, target_mac);
     let wrote = write_keys(std::path::Path::new(KEYS_DIR), saved);
-    if spoofed || wrote {
+    let restarted = outcome.stopped_service || outcome.changed || wrote;
+    if outcome.stopped_service {
+        let _ = std::process::Command::new("systemctl")
+            .args(["start", "bluetooth.service"])
+            .status();
+    } else if outcome.changed || wrote {
         let _ = std::process::Command::new("systemctl")
             .args(["restart", "bluetooth.service"])
             .status();
     }
-    spoofed || wrote
+    RestoreResult {
+        restarted,
+        applied_target: outcome.applied_target,
+        target_error: outcome.target_error,
+    }
 }
 
 pub fn read_keys(adapter: &str, devices: Vec<String>) -> Vec<(String, String)> {
@@ -57,11 +97,12 @@ fn write_keys(root: &std::path::Path, saved: Vec<(String, String)>) -> bool {
             continue;
         };
         let dir = root.join(adapter).join(device);
-        if dir.join("info").exists() {
+        let file = dir.join("info");
+        if std::fs::read_to_string(&file).ok().as_deref() == Some(info.as_str()) {
             continue;
         }
         if std::fs::create_dir_all(&dir).is_ok()
-            && crate::wifi::write_private(&dir.join("info"), info.as_bytes()).is_ok()
+            && crate::wifi::write_private(&file, info.as_bytes()).is_ok()
         {
             wrote = true;
         }

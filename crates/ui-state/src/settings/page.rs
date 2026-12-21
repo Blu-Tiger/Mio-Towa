@@ -72,7 +72,11 @@ fn groups_of(state: &SettingsState, view: &SettingsView) -> Vec<(&'static str, V
             ),
             (
                 "Bluetooth",
-                bt_header.into_iter().chain(bt_refresh).collect(),
+                bt_header
+                    .into_iter()
+                    .chain(bt_refresh)
+                    .chain(bluetooth.present.then_some(Item::BtCrossPc))
+                    .collect(),
             ),
             (
                 "Paired",
@@ -173,6 +177,7 @@ fn groups_of(state: &SettingsState, view: &SettingsView) -> Vec<(&'static str, V
                     .chain((0..view.pads.paired.len()).map(Item::PadPaired))
                     .chain((bluetooth.present || !bt_missing).then_some(Item::PadScan))
                     .chain(bt_refresh)
+                    .chain(bluetooth.present.then_some(Item::BtCrossPc))
                     .collect(),
             ),
             (
@@ -735,6 +740,34 @@ impl SettingsState {
                 "bluetooth-off",
                 "Bluetooth firmware missing for this adapter",
             ),
+            Item::BtCrossPc => {
+                let bt = view.bluetooth;
+                let sub = if bt.cross_pc_busy {
+                    "Switching...".into()
+                } else if let Some(err) = &bt.cross_pc_error {
+                    err.clone()
+                } else if !bt.cross_pc_available {
+                    "Needs saved data on the stick".into()
+                } else if bt.cross_pc {
+                    "Same address and pairings on every PC".into()
+                } else {
+                    "Auto-connect paired devices on other PCs".into()
+                };
+                PageRow {
+                    icon: "monitor",
+                    accent: bt.cross_pc && bt.cross_pc_error.is_none(),
+                    title: "Cross-PC Bluetooth".into(),
+                    sub,
+                    switch: Some(bt.cross_pc),
+                    trailing_icon: if bt.cross_pc_busy {
+                        "loader-circle"
+                    } else {
+                        ""
+                    },
+                    locked: bt.cross_pc_busy || !bt.cross_pc_available,
+                    ..row
+                }
+            }
             Item::DevButtons
             | Item::DevButton(_)
             | Item::DevDelay

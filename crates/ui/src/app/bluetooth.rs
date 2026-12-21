@@ -1,9 +1,11 @@
 pub(super) mod entry;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use mio_system::bluetooth::{self, Bluetooth, Device, DeviceKind, Event, Snapshot};
+use mio_store::{Salt, SharedBluetooth, SharedBluetoothData};
+use mio_system::bluetooth::{self, Bluetooth, Device, DeviceKind, Event, RestoreResult, Snapshot};
 use mio_system::keys::KeySource;
 use slint::{Timer, TimerMode};
 
@@ -40,6 +42,11 @@ pub(super) struct BtState {
     checked_adapters: HashSet<String>,
     awaiting_first_adapter: bool,
     restoring: bool,
+    cross_pc: bool,
+    cross_pc_busy: bool,
+    cross_pc_error: Option<String>,
+    cross_pc_token: u64,
+    shared_data: SharedBluetoothData,
 }
 
 const PASSKEY: &str = "bt-passkey";
@@ -88,31 +95,92 @@ fn link_key(info: &str) -> &str {
 }
 
 impl App {
+    fn has_shared_bt(&self) -> bool {
+        self.data.on_stick()
+            && self.stick_attached.load(Ordering::Acquire)
+            && self
+                .stick
+                .as_ref()
+                .and_then(|s| s.id.as_deref())
+                .is_some_and(|id| id.len() == std::mem::size_of::<Salt>())
+    }
+
+    fn shared_bt(&self) -> Option<SharedBluetooth> {
+        if !self.data.on_stick() || !self.stick_attached.load(Ordering::Acquire) {
+            return None;
+        }
+        let stick = self.stick.as_ref()?;
+        let salt: Salt = stick.id.as_deref()?.try_into().ok()?;
+        Some(SharedBluetooth::new(&stick.mount.join("mio"), &salt))
+    }
+
+    fn bt_restore_payload(&self) -> (Option<String>, Vec<(String, String)>) {
+        let mut merged: BTreeMap<String, String> = self
+            .store
+            .settings_with_prefix("bt.")
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        if self.btstate.cross_pc
+            && let Some(shared) = self.shared_bt()
+        {
+            for (k, v) in &self.btstate.shared_data.keys {
+                merged.insert(k.clone(), v.clone());
+            }
+            return (Some(shared.mac().to_owned()), merged.into_iter().collect());
+        }
+        (None, merged.into_iter().collect())
+    }
+
+    fn spawn_bt_restore(
+        target_mac: Option<String>,
+        saved: Vec<(String, String)>,
+        wait: Duration,
+        on_done: impl FnOnce(&mut App, RestoreResult) + Send + 'static,
+    ) {
+        std::thread::spawn(move || {
+            let result = bluetooth::restore_with_mac(target_mac.as_deref(), saved);
+            if result.restarted {
+                bluetooth::wait_ready(&mio_system::Cancel::new(), wait);
+            }
+            post(move |app| on_done(app, result));
+        });
+    }
+
     pub(super) fn init_bluetooth(&mut self) {
         self.btstate.buttons = buttons::load(&*self.store);
         if !cfg!(target_os = "linux") || !bluetooth::adapter_present() {
             return;
         }
-        self.btstate.radio_on = self
-            .store
-            .setting(RADIO)
-            .ok()
-            .flatten()
-            .is_some_and(|v| v == "on");
-        let saved = self.store.settings_with_prefix("bt.").unwrap_or_default();
+        if let Some(shared) = self.shared_bt() {
+            match shared.load() {
+                Ok(data) => self.btstate.shared_data = data,
+                Err(e) => eprintln!("mio: cannot read shared Bluetooth state: {e:#}"),
+            }
+        }
+        self.btstate.cross_pc = self.btstate.shared_data.enabled;
+        self.btstate.radio_on = match self.store.setting(RADIO).ok().flatten().as_deref() {
+            Some("on") => true,
+            Some(_) => false,
+            None => self.btstate.cross_pc && !self.btstate.shared_data.keys.is_empty(),
+        };
+        let (target_mac, saved) = self.bt_restore_payload();
         self.btstate.saved = saved
             .iter()
             .map(|(k, v)| (k.clone(), link_key(v).to_owned()))
             .collect();
-        std::thread::spawn(move || {
-            if bluetooth::restore_keys(saved) {
-                bluetooth::wait_ready(
-                    &mio_system::Cancel::new(),
-                    std::time::Duration::from_millis(800),
-                );
-            }
-            post(App::start_bluetooth);
-        });
+        Self::spawn_bt_restore(
+            target_mac,
+            saved,
+            Duration::from_millis(1200),
+            App::bt_boot_done,
+        );
+    }
+
+    fn bt_boot_done(&mut self, result: RestoreResult) {
+        self.btstate.cross_pc_error = result.target_error;
+        self.start_bluetooth();
+        self.sync_bt_ui();
     }
 
     fn start_bluetooth(&mut self) {
@@ -123,22 +191,19 @@ impl App {
     fn restore_bt_adapter(&mut self) {
         self.btstate.restoring = true;
         self.bt_discovery();
-        let saved = self.store.settings_with_prefix("bt.").unwrap_or_default();
-        std::thread::spawn(move || {
-            let restarted = bluetooth::restore_keys(saved);
-            if restarted {
-                bluetooth::wait_ready(
-                    &mio_system::Cancel::new(),
-                    std::time::Duration::from_millis(800),
-                );
-            }
-            post(move |app| app.bt_restored(restarted));
-        });
+        let (target_mac, saved) = self.bt_restore_payload();
+        Self::spawn_bt_restore(
+            target_mac,
+            saved,
+            Duration::from_millis(1200),
+            App::bt_restored,
+        );
     }
 
-    fn bt_restored(&mut self, restarted: bool) {
+    fn bt_restored(&mut self, result: RestoreResult) {
         self.btstate.restoring = false;
-        if restarted {
+        self.btstate.cross_pc_error = result.target_error;
+        if result.restarted {
             self.btstate.bt = None;
             self.start_bluetooth();
             return;
@@ -356,15 +421,35 @@ impl App {
     }
 
     fn store_bt_keys(&mut self, adapter: &str, keys: Vec<(String, String)>) {
+        let shared = self
+            .btstate
+            .cross_pc
+            .then(|| self.shared_bt())
+            .flatten()
+            .filter(|s| s.mac().eq_ignore_ascii_case(adapter));
+        let mut shared_dirty = false;
         for (address, info) in keys {
             let key = bluetooth::saved_key(adapter, &address);
             let link = link_key(&info);
             if link.is_empty() || self.btstate.saved.get(&key).map(String::as_str) == Some(link) {
                 continue;
             }
-            if self.store.set_setting(&key, &info).is_ok() {
+            if shared.is_some() {
+                self.btstate
+                    .shared_data
+                    .keys
+                    .insert(key.clone(), info.clone());
+                self.btstate.saved.insert(key, link.to_owned());
+                shared_dirty = true;
+            } else if self.store.set_setting(&key, &info).is_ok() {
                 self.btstate.saved.insert(key, link.to_owned());
             }
+        }
+        if shared_dirty && let Some(shared) = shared {
+            self.persisted(
+                "shared Bluetooth pairings",
+                shared.save(&self.btstate.shared_data),
+            );
         }
     }
 
@@ -436,7 +521,7 @@ impl App {
         pads_view(
             &s.snap,
             &s.links,
-            s.bt.is_some() && s.snap.adapter.is_some(),
+            s.cross_pc_busy || s.restoring || (s.bt.is_some() && s.snap.adapter.is_some()),
             s.pad_list,
         )
     }
@@ -554,10 +639,14 @@ impl App {
             })
             .collect();
         BtView {
-            present: s.bt.is_some() && s.snap.adapter.is_some(),
+            present: s.cross_pc_busy || s.restoring || (s.bt.is_some() && s.snap.adapter.is_some()),
             powered: s.snap.powered,
             searching: s.snap.discovering,
             busy: s.links.busy(),
+            cross_pc: s.cross_pc,
+            cross_pc_available: self.has_shared_bt(),
+            cross_pc_busy: s.cross_pc_busy,
+            cross_pc_error: s.cross_pc_error.clone(),
             paired,
             found,
             firmware_missing: s.firmware_missing.clone().unwrap_or_default(),
@@ -604,7 +693,7 @@ impl App {
     }
 
     pub(super) fn bt_pick(&mut self, pick: BtPick) {
-        if self.btstate.bt.is_none() {
+        if self.btstate.cross_pc_busy || self.btstate.restoring || self.btstate.bt.is_none() {
             return;
         }
         match pick {
@@ -621,6 +710,10 @@ impl App {
                     self.btstate.scanning = true;
                     bt.refresh();
                 }
+            }
+            BtPick::CrossPc => {
+                self.toggle_cross_pc();
+                return;
             }
             BtPick::Paired(i) => {
                 if let Some(address) = self.bt_devices(true).get(i).map(|d| d.address.clone()) {
@@ -669,6 +762,91 @@ impl App {
         self.sync_bt_ui();
     }
 
+    fn toggle_cross_pc(&mut self) {
+        if self.btstate.cross_pc_busy || self.btstate.restoring {
+            return;
+        }
+        let Some(shared) = self.shared_bt() else {
+            return;
+        };
+        let next = !self.btstate.cross_pc;
+        let mut updated = self.btstate.shared_data.clone();
+        updated.enabled = next;
+        if let Err(e) = shared.save(&updated) {
+            eprintln!("mio: cannot save shared Bluetooth setting: {e:#}");
+            self.push_toast(Toast::new(
+                ToastKind::Warn,
+                "bluetooth",
+                "Couldn't save Cross-PC Bluetooth setting",
+            ));
+            return;
+        }
+        self.btstate.shared_data = updated;
+        self.btstate.cross_pc = next;
+        self.btstate.cross_pc_busy = true;
+        self.btstate.cross_pc_error = None;
+        self.btstate.restoring = true;
+        self.btstate.cross_pc_token = self.btstate.cross_pc_token.wrapping_add(1);
+        let token = self.btstate.cross_pc_token;
+
+        self.close_bt_device();
+        self.btstate.bt = None;
+        self.btstate.links = Pairing::default();
+        self.btstate.scanning = false;
+        self.btstate.scan_tick = 0;
+        self.btstate.timer.stop();
+        self.btstate.pad_list = false;
+        self.btstate.checked_adapters.clear();
+        let (target_mac, saved) = self.bt_restore_payload();
+        self.btstate.saved = saved
+            .iter()
+            .map(|(k, v)| (k.clone(), link_key(v).to_owned()))
+            .collect();
+        self.sync_bt_ui();
+
+        Self::spawn_bt_restore(
+            target_mac,
+            saved,
+            Duration::from_secs(3),
+            move |app, result| app.bt_cross_pc_done(token, next, result),
+        );
+    }
+
+    fn bt_cross_pc_done(&mut self, token: u64, enabled: bool, result: RestoreResult) {
+        if token != self.btstate.cross_pc_token {
+            return;
+        }
+        self.btstate.cross_pc_busy = false;
+        self.btstate.restoring = false;
+        self.btstate.cross_pc_error = result.target_error.clone();
+        if enabled {
+            if let Some(err) = result.target_error {
+                self.push_toast(
+                    Toast::new(
+                        ToastKind::Warn,
+                        "bluetooth",
+                        "Cross-PC Bluetooth unavailable on this PC",
+                    )
+                    .body(err),
+                );
+            } else {
+                self.push_toast(Toast::new(
+                    ToastKind::Info,
+                    "bluetooth",
+                    "Cross-PC Bluetooth on",
+                ));
+            }
+        } else {
+            self.push_toast(Toast::new(
+                ToastKind::Info,
+                "bluetooth",
+                "Cross-PC Bluetooth off",
+            ));
+        }
+        self.start_bluetooth();
+        self.sync_bt_ui();
+    }
+
     pub(super) fn bt_forget_paired(&mut self, index: usize) {
         if let Some(address) = self.bt_devices(true).get(index).map(|d| d.address.clone()) {
             self.bt_forget(&address);
@@ -681,6 +859,14 @@ impl App {
         if let Some(adapter) = self.btstate.snap.adapter.clone() {
             let key = bluetooth::saved_key(&adapter, address);
             let _ = self.store.remove_setting(&key);
+            if self.btstate.shared_data.keys.remove(&key).is_some()
+                && let Some(shared) = self.shared_bt()
+            {
+                self.persisted(
+                    "shared Bluetooth pairings",
+                    shared.save(&self.btstate.shared_data),
+                );
+            }
             self.btstate.saved.remove(&key);
         }
         let name = self

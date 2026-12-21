@@ -23,6 +23,7 @@ pub const PPPOE_CONNECT: &str = "pppoe.connect";
 pub const PPPOE_DISCONNECT: &str = "pppoe.disconnect";
 pub const PPPOE_STATUS: &str = "pppoe.status";
 pub const BT_RESTORE: &str = "bluetooth.restore";
+pub const BT_RESTORE_MAC: &str = "bluetooth.restore_mac";
 pub const BT_READ: &str = "bluetooth.read";
 #[cfg(target_os = "linux")]
 pub const BT_UNBLOCK: &str = "bluetooth.unblock";
@@ -44,6 +45,12 @@ pub(crate) struct EnterpriseProfile {
     pub ssid: String,
     pub enterprise: crate::eap::Enterprise,
     pub only_missing: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct BtRestoreRequest {
+    pub target_mac: Option<String>,
+    pub saved: Vec<(String, String)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -155,6 +162,19 @@ pub fn serve(op: &str, args: Value, ctx: &mut mio_helper::Ctx) -> Option<Result<
         BT_RESTORE => mio_helper::args(args)
             .map(|saved| bluetooth::restore_keys_here(bluetooth_keys(saved)))
             .and_then(mio_helper::reply),
+        BT_RESTORE_MAC => mio_helper::args(args).and_then(|req: BtRestoreRequest| {
+            let target = match req.target_mac.as_deref() {
+                Some(mac) => {
+                    let parsed = bluetooth::parse_valid_mac(mac)
+                        .ok_or_else(|| anyhow::anyhow!("not a Bluetooth address"))?;
+                    Some(bluetooth::format_mac(parsed))
+                }
+                None => None,
+            };
+            let result =
+                bluetooth::restore_with_mac_here(target.as_deref(), bluetooth_keys(req.saved));
+            mio_helper::reply(result)
+        }),
         STICK_EJECT => mio_helper::args(args).and_then(|s: Stick| {
             the_stick(&s.mount)?;
             s.eject_here()?;

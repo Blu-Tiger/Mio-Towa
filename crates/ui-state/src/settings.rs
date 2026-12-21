@@ -63,6 +63,10 @@ mod tests {
         powered: false,
         searching: false,
         busy: false,
+        cross_pc: false,
+        cross_pc_available: false,
+        cross_pc_busy: false,
+        cross_pc_error: None,
         paired: Vec::new(),
         found: Vec::new(),
         firmware_missing: String::new(),
@@ -1525,6 +1529,7 @@ mod tests {
                 Item::PadPaired(0),
                 Item::PadScan,
                 Item::BtRefresh,
+                Item::BtCrossPc,
                 Item::PadFound(0)
             ]
         );
@@ -1543,6 +1548,7 @@ mod tests {
         );
         assert_eq!(group.rows[1].title, "Searching for devices");
         assert_eq!(group.rows[2].button, "Refresh");
+        assert_eq!(group.rows[3].title, "Cross-PC Bluetooth");
         assert_eq!(page.groups[3].rows[0].trailing_icon, "loader-circle");
         assert_eq!(
             state.activate(4, &mut prefs),
@@ -1560,9 +1566,100 @@ mod tests {
             state.activate(7, &mut prefs),
             Some(Outcome::Bluetooth(BtPick::Refresh))
         );
+        assert_eq!(state.activate(8, &mut prefs), None);
         assert_eq!(
-            state.activate(8, &mut prefs),
+            state.activate(9, &mut prefs),
             Some(Outcome::Bluetooth(BtPick::PadFound(0)))
         );
+    }
+
+    #[test]
+    fn cross_pc_bluetooth_switch_defaults_off_and_locks_when_unavailable_or_busy() {
+        let mut prefs = Prefs::default();
+        let mut state = SettingsState::new(false, true);
+        let sound = Category::ALL
+            .iter()
+            .position(|c| *c == Category::Sound)
+            .unwrap();
+        state.select_category(sound);
+
+        let off_bt = BtView {
+            present: true,
+            powered: true,
+            cross_pc: false,
+            cross_pc_available: true,
+            ..NO_BT.clone()
+        };
+        let page = state.page(&SettingsView {
+            bluetooth: &off_bt,
+            ..view(&prefs, &[])
+        });
+        let row = page
+            .groups
+            .iter()
+            .find(|g| g.title == "Bluetooth")
+            .unwrap()
+            .rows
+            .iter()
+            .find(|r| r.title == "Cross-PC Bluetooth")
+            .unwrap();
+        assert_eq!(
+            (row.title.as_str(), row.switch, row.locked, row.accent),
+            ("Cross-PC Bluetooth", Some(false), false, false)
+        );
+        assert_eq!(
+            state.activate(row.id, &mut prefs),
+            Some(Outcome::Bluetooth(BtPick::CrossPc))
+        );
+
+        let on_bt = BtView {
+            cross_pc: true,
+            ..off_bt.clone()
+        };
+        let page = state.page(&SettingsView {
+            bluetooth: &on_bt,
+            ..view(&prefs, &[])
+        });
+        let row = page
+            .groups
+            .iter()
+            .find(|g| g.title == "Bluetooth")
+            .unwrap()
+            .rows
+            .iter()
+            .find(|r| r.title == "Cross-PC Bluetooth")
+            .unwrap();
+        assert_eq!(
+            (row.switch, row.sub.as_str(), row.accent, row.locked),
+            (
+                Some(true),
+                "Same address and pairings on every PC",
+                true,
+                false
+            )
+        );
+
+        let busy_bt = BtView {
+            cross_pc_busy: true,
+            ..on_bt
+        };
+        let page = state.page(&SettingsView {
+            bluetooth: &busy_bt,
+            ..view(&prefs, &[])
+        });
+        let row = page
+            .groups
+            .iter()
+            .find(|g| g.title == "Bluetooth")
+            .unwrap()
+            .rows
+            .iter()
+            .find(|r| r.title == "Cross-PC Bluetooth")
+            .unwrap();
+        assert_eq!(
+            (row.sub.as_str(), row.trailing_icon, row.locked),
+            ("Switching...", "loader-circle", true)
+        );
+        assert_eq!(state.activate(row.id, &mut prefs), None);
     }
 }
