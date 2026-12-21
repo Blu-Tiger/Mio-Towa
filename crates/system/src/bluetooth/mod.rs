@@ -168,7 +168,13 @@ pub enum Event {
     Changed(Snapshot),
     Paired(String),
     PairFailed(String),
+    ConnectSucceeded(String),
     ConnectFailed(String),
+    PowerSucceeded,
+    PowerFailed {
+        on: bool,
+        reason: String,
+    },
     Passkey {
         address: String,
         code: String,
@@ -203,11 +209,11 @@ impl Bluetooth {
         None
     }
 
-    pub fn power(&self, on: bool) {
+    pub fn power(&self, on: bool, explicit: bool) {
         #[cfg(target_os = "linux")]
-        self.inner.power(on);
+        self.inner.power(on, explicit);
         #[cfg(not(target_os = "linux"))]
-        let _ = on;
+        let _ = (on, explicit);
     }
 
     pub fn discover(&self, scan: Option<Scan>) {
