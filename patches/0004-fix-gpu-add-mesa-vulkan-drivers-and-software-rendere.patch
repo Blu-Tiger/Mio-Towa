@@ -1,7 +1,7 @@
-From b69db05d7a7529b37316fc68d0e2d995f0861733 Mon Sep 17 00:00:00 2001
+From 478a15cae796d5e36302894f6286aa871fbde75a Mon Sep 17 00:00:00 2001
 From: Blu-Tiger <65156144+Blu-Tiger@users.noreply.github.com>
-Date: Tue, 22 Dec 2026 00:04:14 +0100
-Subject: [PATCH 4/7] fix(gpu): add mesa-vulkan-drivers and software renderer
+Date: Tue, 22 Dec 2026 20:17:52 +0100
+Subject: [PATCH 4/6] fix(gpu): add mesa-vulkan-drivers and software renderer
  fallback
 
 ---

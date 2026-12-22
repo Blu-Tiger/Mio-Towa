@@ -1,7 +1,7 @@
-From f8772616403e2dc19ebf1420b9c9c0a820bcf274 Mon Sep 17 00:00:00 2001
+From 97c51ce3b6dfc82f96aaf421015e69d88851edfa Mon Sep 17 00:00:00 2001
 From: Blu-Tiger <65156144+Blu-Tiger@users.noreply.github.com>
-Date: Tue, 22 Dec 2026 00:04:14 +0100
-Subject: [PATCH 6/7] feat(settings): hide share show info option and force off
+Date: Tue, 22 Dec 2026 20:17:52 +0100
+Subject: [PATCH 5/6] feat(settings): hide share show info option and force off
 
 ---
  crates/ui-state/src/prefs.rs         |  2 +-
@@ -32,10 +32,10 @@ index d0e13e1..7a66e3f 100644
          let put = |name: &str, value: String| {
              let _ = store.set_setting(name, &value);
 diff --git a/crates/ui-state/src/settings.rs b/crates/ui-state/src/settings.rs
-index 65f63b8..75e7cf4 100644
+index 1591a03..c4ae1f0 100644
 --- a/crates/ui-state/src/settings.rs
 +++ b/crates/ui-state/src/settings.rs
-@@ -724,7 +724,7 @@ mod tests {
+@@ -725,7 +725,7 @@ mod tests {
              reduce_motion: true,
              touch_gestures: false,
              natural_scroll: false,
@@ -44,7 +44,7 @@ index 65f63b8..75e7cf4 100644
              mark_watched: 95,
              private_mode: true,
              episode_alerts: false,
-@@ -1662,4 +1662,28 @@ mod tests {
+@@ -1663,4 +1663,28 @@ mod tests {
          );
          assert_eq!(state.activate(row.id, &mut prefs), None);
      }
@@ -74,10 +74,10 @@ index 65f63b8..75e7cf4 100644
 +    }
  }
 diff --git a/crates/ui-state/src/settings/page.rs b/crates/ui-state/src/settings/page.rs
-index 90323d1..1092d7e 100644
+index 97301db..d18f8be 100644
 --- a/crates/ui-state/src/settings/page.rs
 +++ b/crates/ui-state/src/settings/page.rs
-@@ -142,7 +142,6 @@ fn groups_of(state: &SettingsState, view: &SettingsView) -> Vec<(&'static str, V
+@@ -157,7 +157,6 @@ fn groups_of(state: &SettingsState, view: &SettingsView) -> Vec<(&'static str, V
                  Item::HiddenShows,
                  Item::Data,
                  Item::ClearCache,
@@ -86,10 +86,10 @@ index 90323d1..1092d7e 100644
              if state.stick_attached {
                  rows.push(Item::Eject);
 diff --git a/crates/ui/src/app/boot.rs b/crates/ui/src/app/boot.rs
-index 3e7fe91..a72d282 100644
+index 9c8e732..dbfb120 100644
 --- a/crates/ui/src/app/boot.rs
 +++ b/crates/ui/src/app/boot.rs
-@@ -118,7 +118,10 @@ pub fn run(deps: Deps, on_ready: impl FnOnce(Remote)) -> Result<()> {
+@@ -119,7 +119,10 @@ pub fn run(deps: Deps, on_ready: impl FnOnce(Remote)) -> Result<()> {
      if let Err(e) = mio_system::set_natural_scroll(prefs.natural_scroll) {
          eprintln!("mio: cannot apply touchpad natural scrolling: {e:#}");
      }
@@ -102,7 +102,7 @@ index 3e7fe91..a72d282 100644
      let (boost, evener) = (prefs.boost, prefs.evener);
      let torrent_prefs = crate::torrent_prefs::TorrentPrefs::load(&*deps.store);
 diff --git a/crates/ui/src/app/settingsui.rs b/crates/ui/src/app/settingsui.rs
-index 639c4e2..371fd77 100644
+index 82b1d66..f51b268 100644
 --- a/crates/ui/src/app/settingsui.rs
 +++ b/crates/ui/src/app/settingsui.rs
 @@ -24,7 +24,7 @@ impl App {

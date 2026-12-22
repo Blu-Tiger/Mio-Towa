@@ -1,7 +1,7 @@
-From 68319f2fd0577da3434fd25738a2ec0188995fe9 Mon Sep 17 00:00:00 2001
+From c5d0ba5ccd26f2cb867bcf2d3f7e26d358f6a2a8 Mon Sep 17 00:00:00 2001
 From: Blu-Tiger <65156144+Blu-Tiger@users.noreply.github.com>
-Date: Tue, 22 Dec 2026 00:08:13 +0100
-Subject: [PATCH 1/7] feat(bluetooth): add cross-PC Bluetooth option (default
+Date: Tue, 22 Dec 2026 20:17:52 +0100
+Subject: [PATCH 1/6] feat(bluetooth): add cross-PC Bluetooth option (default
  off)
 
 ---
@@ -607,7 +607,7 @@ index 9eb7fdf..4ebb2fd 100644
              wrote = true;
          }
 diff --git a/crates/system/src/privileged.rs b/crates/system/src/privileged.rs
-index 228ef1d..417520a 100644
+index 8924d8f..3980632 100644
 --- a/crates/system/src/privileged.rs
 +++ b/crates/system/src/privileged.rs
 @@ -23,6 +23,7 @@ pub const PPPOE_CONNECT: &str = "pppoe.connect";
@@ -618,7 +618,7 @@ index 228ef1d..417520a 100644
  pub const BT_READ: &str = "bluetooth.read";
  #[cfg(target_os = "linux")]
  pub const BT_UNBLOCK: &str = "bluetooth.unblock";
-@@ -46,6 +47,12 @@ pub(crate) struct EnterpriseProfile {
+@@ -47,6 +48,12 @@ pub(crate) struct EnterpriseProfile {
      pub only_missing: bool,
  }
  
@@ -631,7 +631,7 @@ index 228ef1d..417520a 100644
  #[derive(Serialize, Deserialize)]
  pub(crate) struct Remount {
      pub name: String,
-@@ -155,6 +162,19 @@ pub fn serve(op: &str, args: Value, ctx: &mut mio_helper::Ctx) -> Option<Result<
+@@ -156,6 +163,19 @@ pub fn serve(op: &str, args: Value, ctx: &mut mio_helper::Ctx) -> Option<Result<
          BT_RESTORE => mio_helper::args(args)
              .map(|saved| bluetooth::restore_keys_here(bluetooth_keys(saved)))
              .and_then(mio_helper::reply),
@@ -652,7 +652,7 @@ index 228ef1d..417520a 100644
              the_stick(&s.mount)?;
              s.eject_here()?;
 diff --git a/crates/ui-state/src/settings.rs b/crates/ui-state/src/settings.rs
-index 1e06c9b..65f63b8 100644
+index 204a326..1591a03 100644
 --- a/crates/ui-state/src/settings.rs
 +++ b/crates/ui-state/src/settings.rs
 @@ -63,6 +63,10 @@ mod tests {
@@ -666,7 +666,7 @@ index 1e06c9b..65f63b8 100644
          paired: Vec::new(),
          found: Vec::new(),
          firmware_missing: String::new(),
-@@ -1525,6 +1529,7 @@ mod tests {
+@@ -1526,6 +1530,7 @@ mod tests {
                  Item::PadPaired(0),
                  Item::PadScan,
                  Item::BtRefresh,
@@ -674,7 +674,7 @@ index 1e06c9b..65f63b8 100644
                  Item::PadFound(0)
              ]
          );
-@@ -1543,6 +1548,7 @@ mod tests {
+@@ -1544,6 +1549,7 @@ mod tests {
          );
          assert_eq!(group.rows[1].title, "Searching for devices");
          assert_eq!(group.rows[2].button, "Refresh");
@@ -682,7 +682,7 @@ index 1e06c9b..65f63b8 100644
          assert_eq!(page.groups[3].rows[0].trailing_icon, "loader-circle");
          assert_eq!(
              state.activate(4, &mut prefs),
-@@ -1560,9 +1566,100 @@ mod tests {
+@@ -1561,9 +1567,100 @@ mod tests {
              state.activate(7, &mut prefs),
              Some(Outcome::Bluetooth(BtPick::Refresh))
          );
@@ -785,10 +785,10 @@ index 1e06c9b..65f63b8 100644
 +    }
  }
 diff --git a/crates/ui-state/src/settings/activate.rs b/crates/ui-state/src/settings/activate.rs
-index 429ffeb..00b838e 100644
+index 3ca270f..ac578e1 100644
 --- a/crates/ui-state/src/settings/activate.rs
 +++ b/crates/ui-state/src/settings/activate.rs
-@@ -121,6 +121,13 @@ impl SettingsState {
+@@ -127,6 +127,13 @@ impl SettingsState {
              Item::DevPaired(i) => Some(Outcome::Action(Action::ForgetPairing(i))),
              Item::BtRadio => Some(Outcome::Bluetooth(BtPick::Radio)),
              Item::BtRefresh => Some(Outcome::Bluetooth(BtPick::Refresh)),
@@ -803,10 +803,10 @@ index 429ffeb..00b838e 100644
              Item::BtFound(i) => Some(Outcome::Bluetooth(BtPick::Found(i))),
              Item::PadPaired(i) => Some(Outcome::Bluetooth(BtPick::Pad(i))),
 diff --git a/crates/ui-state/src/settings/items.rs b/crates/ui-state/src/settings/items.rs
-index 8a24dc9..b13cd6a 100644
+index fbd2aad..a9af8b3 100644
 --- a/crates/ui-state/src/settings/items.rs
 +++ b/crates/ui-state/src/settings/items.rs
-@@ -87,6 +87,7 @@ pub enum Item {
+@@ -93,6 +93,7 @@ pub enum Item {
      BtRadio,
      BtRefresh,
      BtMissing,
@@ -814,7 +814,7 @@ index 8a24dc9..b13cd6a 100644
      DevButtons,
      DevButton(usize),
      DevDelay,
-@@ -202,6 +203,7 @@ pub struct PadPage {
+@@ -208,6 +209,7 @@ pub struct PadPage {
  pub enum BtPick {
      Radio,
      Refresh,
@@ -822,7 +822,7 @@ index 8a24dc9..b13cd6a 100644
      Paired(usize),
      Found(usize),
      Scan,
-@@ -231,6 +233,10 @@ pub struct BtView {
+@@ -237,6 +239,10 @@ pub struct BtView {
      pub powered: bool,
      pub searching: bool,
      pub busy: bool,
@@ -834,10 +834,10 @@ index 8a24dc9..b13cd6a 100644
      pub found: Vec<BtRow>,
      pub firmware_missing: String,
 diff --git a/crates/ui-state/src/settings/page.rs b/crates/ui-state/src/settings/page.rs
-index f9a89df..90323d1 100644
+index 0d19493..97301db 100644
 --- a/crates/ui-state/src/settings/page.rs
 +++ b/crates/ui-state/src/settings/page.rs
-@@ -72,7 +72,11 @@ fn groups_of(state: &SettingsState, view: &SettingsView) -> Vec<(&'static str, V
+@@ -87,7 +87,11 @@ fn groups_of(state: &SettingsState, view: &SettingsView) -> Vec<(&'static str, V
              ),
              (
                  "Bluetooth",
@@ -850,7 +850,7 @@ index f9a89df..90323d1 100644
              ),
              (
                  "Paired",
-@@ -173,6 +177,7 @@ fn groups_of(state: &SettingsState, view: &SettingsView) -> Vec<(&'static str, V
+@@ -188,6 +192,7 @@ fn groups_of(state: &SettingsState, view: &SettingsView) -> Vec<(&'static str, V
                      .chain((0..view.pads.paired.len()).map(Item::PadPaired))
                      .chain((bluetooth.present || !bt_missing).then_some(Item::PadScan))
                      .chain(bt_refresh)
@@ -858,7 +858,7 @@ index f9a89df..90323d1 100644
                      .collect(),
              ),
              (
-@@ -735,6 +740,34 @@ impl SettingsState {
+@@ -788,6 +793,34 @@ impl SettingsState {
                  "bluetooth-off",
                  "Bluetooth firmware missing for this adapter",
              ),
@@ -894,7 +894,7 @@ index f9a89df..90323d1 100644
              | Item::DevButton(_)
              | Item::DevDelay
 diff --git a/crates/ui/src/app/bluetooth.rs b/crates/ui/src/app/bluetooth.rs
-index 33e8562..cb6f681 100644
+index 41d5026..fce31fc 100644
 --- a/crates/ui/src/app/bluetooth.rs
 +++ b/crates/ui/src/app/bluetooth.rs
 @@ -1,9 +1,11 @@

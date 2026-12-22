@@ -15,7 +15,6 @@
 ### What's different in Mio Towa
 - **Cross-PC persistence:** All saved data (watch history, settings, accounts, Wi-Fi/NAS credentials, and library folders) uses a single portable encrypted profile on the USB stick (`machines/portable` + `credentials/portable`) with automatic migration from existing per-PC Mio profiles.
 - **Cross-PC Bluetooth (optional, default off):** Opt-in setting under *Sound → Bluetooth* and *Input & gamepad → Bluetooth input* that shares a deterministic spoofed adapter MAC and pairing keys across PCs so paired headphones and controllers auto-connect everywhere.
-- **Automatic largest-screen selection:** On multi-monitor PCs, Cage automatically selects the largest connected display (by physical size, then resolution, then refresh rate) and handles hotplug/unplug seamlessly.
 - **Broader hardware & Ventoy compatibility:** Improved Ventoy NTFS/filesystem mounting (`ntfs3` + `ntfs-3g` fallback) and NVIDIA Vulkan (`mesa-vulkan-drivers`) with automatic software renderer fallback.
 - **Patch stack for easy upstream syncing:** Customizations are maintained as separate patches in [`patches/`](patches/) with `patches/apply.sh`.
 
