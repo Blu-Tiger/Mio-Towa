@@ -1,3 +1,4 @@
+import { FieldText } from "components/field-text.slint";
 import { Theme, RowData, Palette, Focus } from "theme.slint";
 import { ItemList } from "components/list-row.slint";
 import { Button } from "components/button.slint";
@@ -139,6 +140,15 @@ export component AppWindow inherits Window {
     private property <bool> hints-shown: Pad.active && Pad.hints.length > 0 && !root.focus-away;
     private property <bool> layered: root.modal-open || Overlay.open != OverlayKind.none || CardMenu.open || Picker.open || Notes.open || LibraryMenu.open || StatusFacet.open || EditSheet.open || ListMenu.open || FixMatch.open;
     out property <bool> sheet-keyboard: FixMatch.open ? FixMatch.osk : EditSheet.open ? EditSheet.osk : (Overlay.open == OverlayKind.add-torrent && Overlay.link-osk) || (Overlay.open == OverlayKind.repository && Overlay.repo-osk) || (Overlay.open == OverlayKind.network-share && Overlay.share-osk && !Overlay.share-trust) || (Overlay.open == OverlayKind.wifi-enterprise && Overlay.eap-osk) || (Overlay.open == OverlayKind.pppoe && Overlay.pppoe-osk) || (Overlay.open == OverlayKind.unlock-drive && Overlay.unlock-osk) || (Overlay.open == OverlayKind.bt-passkey && Overlay.btkey-osk);
+
+    in property <bool> mouse-active: true;
+    private property <bool> pointer-on-player: (root.player-screen && !root.layered) || (root.video-playing && Player.over-video);
+    private property <bool> player-idle: root.pointer-on-player && !Player.controls && !Player.sheet-open && !Player.next-open && !Player.scrub-open;
+    private property <bool> native-pointer: root.mouse-active && !root.player-idle;
+    callback pointer-visibility(bool);
+    changed native-pointer => {
+        root.pointer-visibility(root.native-pointer);
+    }
 
     callback key(string, bool, bool) -> bool;
     callback row-clicked(int);
@@ -428,14 +438,13 @@ export component AppWindow inherits Window {
                         background: Theme.surface;
                         border-width: 2px;
                         border-color: root.osk-visible ? Theme.accent : Theme.surface-2;
-                        Text {
+                        FieldText {
                             x: Theme.gap;
                             width: parent.width - 2 * Theme.gap;
-                            text: root.search-text == "" ? root.input-hint : root.search-text + (root.osk-visible ? "|" : "");
-                            color: root.search-text == "" ? Theme.dim : Theme.text;
-                            font-size: Theme.font;
-                            vertical-alignment: center;
-                            overflow: elide;
+                            text: root.search-text;
+                            placeholder: root.input-hint;
+                            focused: root.osk-visible;
+                            placeholder-color: Theme.dim;
                         }
                         TouchArea {
                             clicked => {
