@@ -915,7 +915,7 @@ impl App {
             source.name,
             source.address.as_deref().unwrap_or("no address")
         );
-        if self.screen == Screen::Player {
+        if self.watching() {
             self.button_action(action);
         }
     }

@@ -31,6 +31,7 @@ pub const STICK_EJECT: &str = "stick.eject";
 pub const STICK_CLEANUP: &str = "stick.cleanup";
 pub const STICK_REMOUNT: &str = "stick.remount";
 pub const VENTOY_SETUP: &str = "ventoy.setup";
+pub const GPU_BOOST: &str = "system.gpu_boost";
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct WifiProfile {
@@ -194,6 +195,11 @@ pub fn serve(op: &str, args: Value, ctx: &mut mio_helper::Ctx) -> Option<Result<
         }),
         VENTOY_SETUP => stick::setup_ventoy_data_here().and_then(|()| {
             remember_stick_salt();
+            mio_helper::reply(())
+        }),
+        GPU_BOOST => crate::gpu::boost_here().and_then(|_held| {
+            ctx.event("held");
+            ctx.wait_closed();
             mio_helper::reply(())
         }),
         _ => return None,

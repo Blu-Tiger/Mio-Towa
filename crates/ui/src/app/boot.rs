@@ -35,6 +35,7 @@ use anyhow::{Context, Result};
 use mio_core::library::Library;
 use mio_player::{NativeDisplay, Player};
 use mio_store::Store;
+use mio_ui_state::screens::Direction;
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use slint::{ComponentHandle, Timer};
 use std::cell::RefCell;
@@ -264,6 +265,8 @@ pub fn run(deps: Deps, on_ready: impl FnOnce(Remote)) -> Result<()> {
         pads: Default::default(),
         energy: shell::Energy::new(hardware.backlight),
         night: Default::default(),
+        screens: Default::default(),
+        second: Default::default(),
         system_info: Default::default(),
     };
     app.apply_prefs_to_player();
@@ -294,6 +297,7 @@ pub fn run(deps: Deps, on_ready: impl FnOnce(Remote)) -> Result<()> {
     }
     APP.with(|a| *a.borrow_mut() = Some(Rc::new(RefCell::new(app))));
     wire_callbacks(&ui);
+    with_app(App::start_screens);
     with_app(App::show_screen);
     with_app(App::on_wake);
     slint::Timer::single_shot(std::time::Duration::ZERO, || {
@@ -376,7 +380,9 @@ pub(super) fn install_video(
                     #[cfg(target_os = "linux")]
                     if watching {
                         let modes = outputs.lock().unwrap_or_else(|e| e.into_inner());
-                        let mode = if modes.len() <= 1 {
+                        let mode = if let Some(main) = display::main_output() {
+                            Some(main)
+                        } else if modes.len() <= 1 {
                             modes.first().copied()
                         } else {
                             display::choose_output(&modes, current_output(&ui))
@@ -514,23 +520,95 @@ pub(super) fn set_scale(ui: &slint::Weak<AppWindow>, scale: f32) {
     }
 }
 
+#[derive(Default)]
+struct Chord {
+    logo: bool,
+    shift: bool,
+    letter: bool,
+    arrow: Option<Direction>,
+}
+
+impl Chord {
+    fn complete(&self) -> bool {
+        self.logo && self.shift && self.letter
+    }
+
+    fn event(&mut self, event: &slint::winit_030::winit::event::WindowEvent) -> Option<bool> {
+        use slint::winit_030::winit::event::{ElementState, WindowEvent};
+        use slint::winit_030::winit::keyboard::{KeyCode, PhysicalKey};
+        match event {
+            WindowEvent::KeyboardInput { event, .. } => {
+                let down = event.state == ElementState::Pressed;
+                match event.physical_key {
+                    PhysicalKey::Code(KeyCode::SuperLeft | KeyCode::SuperRight) => self.logo = down,
+                    PhysicalKey::Code(KeyCode::ShiftLeft | KeyCode::ShiftRight) => {
+                        self.shift = down
+                    }
+                    PhysicalKey::Code(
+                        code @ (KeyCode::ArrowLeft
+                        | KeyCode::ArrowRight
+                        | KeyCode::ArrowUp
+                        | KeyCode::ArrowDown),
+                    ) => {
+                        if !down || !self.logo {
+                            return None;
+                        }
+                        self.arrow = Some(match code {
+                            KeyCode::ArrowLeft => Direction::Left,
+                            KeyCode::ArrowRight => Direction::Right,
+                            KeyCode::ArrowUp => Direction::Up,
+                            _ => Direction::Down,
+                        });
+                        return Some(true);
+                    }
+                    PhysicalKey::Code(KeyCode::KeyM) => {
+                        self.letter = down;
+                        return Some(down && self.logo && self.shift);
+                    }
+                    _ => return None,
+                }
+                Some(false)
+            }
+            WindowEvent::Focused(false) => {
+                *self = Self::default();
+                Some(false)
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(super) fn watch_pointer(ui: &AppWindow) {
     use slint::winit_030::winit::event::{ElementState, TouchPhase, WindowEvent};
     use slint::winit_030::{EventResult, WinitWindowAccessor};
     let cursor = std::cell::Cell::new((0.0f64, 0.0f64));
     let touches = std::cell::RefCell::new(std::collections::HashSet::<u64>::new());
     let weak = ui.as_weak();
-    let set_touch = move |touch: bool| {
+    ui.on_pointer_visibility(move |visible| {
         if let Some(ui) = weak.upgrade() {
-            ui.global::<crate::Player>().set_touch(touch);
+            ui.window()
+                .with_winit_window(|w| w.set_cursor_visible(visible));
         }
-    };
+    });
+    let weak = ui.as_weak();
+    let mut chord = Chord::default();
     ui.window().on_winit_window_event(move |window, event| {
         let mut press = None;
+        if let Some(swallow) = chord.event(event) {
+            if let Some(direction) = chord.arrow.take() {
+                with_app(move |a| a.move_focus(direction));
+            }
+            let held = chord.complete();
+            with_app(move |a| a.reset_screens_held(held));
+            if swallow {
+                return EventResult::PreventDefault;
+            }
+        }
         match event {
             WindowEvent::Touch(touch) => {
-                set_touch(true);
-                window.with_winit_window(|w| w.set_cursor_visible(false));
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_mouse_active(false);
+                }
                 match touch.phase {
                     TouchPhase::Started => {
                         let mut active = touches.borrow_mut();
@@ -556,8 +634,9 @@ pub(super) fn watch_pointer(ui: &AppWindow) {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                set_touch(false);
-                window.with_winit_window(|w| w.set_cursor_visible(true));
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_mouse_active(true);
+                }
                 cursor.set((position.x, position.y));
                 with_app(App::user_active);
             }
@@ -589,12 +668,13 @@ pub(super) fn watch_pointer(ui: &AppWindow) {
                     }
                 });
             }
-            Some((false, _, y)) => {
+            Some((false, x, y)) => {
+                let x = x as f32 / window.scale_factor();
                 let y = y as f32 / window.scale_factor();
                 slint::Timer::single_shot(std::time::Duration::ZERO, move || {
                     with_app(move |a| {
                         a.hide_focus();
-                        a.tap_released(y);
+                        a.tap_released(x, y);
                     });
                 });
             }
@@ -602,4 +682,42 @@ pub(super) fn watch_pointer(ui: &AppWindow) {
         }
         EventResult::Propagate
     });
+}
+
+#[cfg(all(test, feature = "dev-tree"))]
+#[test]
+fn stationary_pointer_follows_player_controls() {
+    use slint::platform::update_timers_and_animations;
+    use std::{cell::Cell, rc::Rc};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    let visible = Rc::new(Cell::new(true));
+    let state = visible.clone();
+    ui.on_pointer_visibility(move |show| state.set(show));
+    let player = ui.global::<crate::Player>();
+    player.set_controls(true);
+    ui.set_player_screen(true);
+    update_timers_and_animations();
+    assert!(visible.get());
+
+    player.set_controls(false);
+    update_timers_and_animations();
+    assert!(!visible.get());
+    player.set_controls(true);
+    update_timers_and_animations();
+    assert!(visible.get());
+
+    player.set_controls(false);
+    player.set_next_open(true);
+    update_timers_and_animations();
+    assert!(visible.get());
+
+    ui.set_mouse_active(false);
+    ui.set_player_screen(false);
+    update_timers_and_animations();
+    assert!(!visible.get());
+    ui.set_mouse_active(true);
+    update_timers_and_animations();
+    assert!(visible.get());
 }
